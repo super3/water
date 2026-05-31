@@ -100,6 +100,22 @@ class PebbleSyncTest {
     }
 
     @Test
+    fun removeLast_targetsTheDayOfItsTimestampNotToday() = runBlocking {
+        // An entry logged yesterday (e.g. the watch logged just before midnight; the phone
+        // processes the removal after midnight). A RemoveLast carrying yesterday's timestamp
+        // must remove from yesterday, leaving today untouched.
+        val yesterdaySec = (System.currentTimeMillis() - 24L * 60 * 60 * 1000) / 1000
+        applyWatchOp(store, seq = 1L, logOz = 8, logTsSec = yesterdaySec, removeLast = false)
+        applyWatchOp(store, seq = 2L, logOz = 16, logTsSec = System.currentTimeMillis() / 1000, removeLast = false)
+        assertEquals(16, todaySum())
+
+        val changed = applyWatchOp(store, seq = 3L, logOz = null, logTsSec = yesterdaySec, removeLast = true)
+        assertTrue(changed)
+        // Today's entry survives; the yesterday entry was the one removed.
+        assertEquals(16, todaySum())
+    }
+
+    @Test
     fun nullSeq_appliesAndDoesNotAdvanceHighWaterMark() = runBlocking {
         // A seq-less op applies, and leaves the high-water mark at its default so it never blocks.
         applyWatchOp(store, seq = null, logOz = 8, logTsSec = null, removeLast = false)

@@ -28,5 +28,22 @@ object WT {
     val font: FontFamily = FontFamily.Default
 }
 
+/**
+ * Design tokens for the home-screen widget, mirroring `water-tracker-compact.jsx`
+ * (the "Variant D" compact ring). The widget deliberately uses a slightly darker,
+ * separate palette from the in-app [WT] tokens, so the two are kept distinct.
+ *
+ * Single source of truth for the widget's colors: both the Glance text and the
+ * Canvas-drawn ring bitmap read from here (the bitmap via `.toArgb()`), so there
+ * are no stray hex literals to drift out of sync.
+ */
+object WidgetTokens {
+    val bg = Color(0xFF0F1418)        // circular tile background (+ the "+" glyph on accent)
+    val track = Color(0xFF2A3038)     // unfilled ring track
+    val accent = Color(0xFF7AA2FF)    // progress arc + "+" button
+    val ink = Color(0xFFE8EEF5)       // the oz value
+    val inkDim = Color(0xFF6A7280)    // the "oz" unit + goal line
+}
+
 /** Returns [hex] (an ARGB/RGB Color) at alpha [a], matching the prototype's `tint()`. */
 fun tint(color: Color, a: Float): Color = color.copy(alpha = a)
