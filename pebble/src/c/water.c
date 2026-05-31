@@ -2,7 +2,7 @@
 #include "water_core.h"
 
 // ---------------------------------------------------------------------------
-// Water — Pebble watchapp with an offline-tolerant sync layer.
+// TapSip — Pebble watchapp with an offline-tolerant sync layer.
 //
 // The watch keeps a small persistent queue of pending "add a glass" ops. Each
 // op has a unique, monotonic seq and the timestamp it was logged. The displayed
