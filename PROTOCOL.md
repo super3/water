@@ -51,7 +51,7 @@ Both sides must use these exact numbers — they are NOT 0-based indices.
 | `RequestSync` | 10003  | uint8  | watch → phone  | "Send me the current totals." Value is always `1`. |
 | `RemoveLast`  | 10004  | uint8  | watch → phone  | Delete the most recent entry logged today (DOWN).  |
 | `WatchSeq`    | 10005  | int32  | watch → phone  | Unique, monotonic op id (de-dup key). Sent with `LogOz`/`RemoveLast`. |
-| `LogTs`       | 10006  | int32  | watch → phone  | When the op was logged on the watch (unix seconds), sent with `LogOz`. |
+| `LogTs`       | 10006  | int32  | watch → phone  | The watch's clock (unix seconds). Sent with `LogOz` (when the op was logged) and `RemoveLast` (so the phone removes from the day the watch was showing, not whatever "today" is when it processes the message). |
 
 On the watch these are `MESSAGE_KEY_TodayOz`, etc. On Android they are the `UInt`
 constants in `PebbleProtocol` (`KEY_TODAY_OZ = 10000u`, …). Numbers received from the
@@ -84,7 +84,8 @@ logged at.
   reached the phone yet (this was the "ring reverts" bug). Once the queue drains,
   the next echo re-bases the total.
 - **DOWN** cancels the most recent *unsynced* op locally if one exists; otherwise
-  it sends `RemoveLast` (online only) to delete the phone's most recent entry.
+  it sends `RemoveLast` (online only) — with the watch's `LogTs` — to delete the
+  phone's most recent entry on that day.
 
 On the phone, `onMessageReceived`:
 1. Reads `WatchSeq`. If `seq <= lastWatchSeq` (a resent op after a lost ACK), it

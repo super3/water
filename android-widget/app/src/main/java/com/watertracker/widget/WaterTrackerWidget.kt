@@ -8,7 +8,7 @@ import android.graphics.RectF
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
@@ -41,6 +41,7 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.watertracker.widget.app.WaterRepository
 import com.watertracker.widget.app.WidgetGeometry
+import com.watertracker.widget.app.WidgetTokens
 import com.watertracker.widget.app.sumForDay
 import java.time.LocalDate
 
@@ -49,13 +50,6 @@ class WaterTrackerWidget : GlanceAppWidget() {
     // Exact so LocalSize reports the widget's real on-screen size (not its declared minimum),
     // which the "+" position depends on.
     override val sizeMode: SizeMode = SizeMode.Exact
-
-    private object Tokens {
-        val accent = Color(0xFF7AA2FF)
-        val good = Color(0xFF5BE3C4)
-        val ink = Color(0xFFE8EEF5)
-        val inkDim = Color(0xFF6A7280)
-    }
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         // Use the current persisted value as the initial render (no flash), then OBSERVE the
@@ -103,23 +97,23 @@ class WaterTrackerWidget : GlanceAppWidget() {
                     Image(
                         provider = ImageProvider(R.drawable.ic_droplet),
                         contentDescription = null,
-                        colorFilter = ColorFilter.tint(ColorProvider(Tokens.accent)),
+                        colorFilter = ColorFilter.tint(ColorProvider(WidgetTokens.accent)),
                         modifier = GlanceModifier.size((16f * s).dp).padding(bottom = (6f * s).dp),
                     )
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
                             text = "$ounces",
-                            style = TextStyle(color = ColorProvider(Tokens.ink), fontSize = (38f * s).sp, fontWeight = FontWeight.Bold),
+                            style = TextStyle(color = ColorProvider(WidgetTokens.ink), fontSize = (38f * s).sp, fontWeight = FontWeight.Bold),
                         )
                         Text(
                             text = "oz",
-                            style = TextStyle(color = ColorProvider(Tokens.inkDim), fontSize = (18f * s).sp, fontWeight = FontWeight.Medium),
+                            style = TextStyle(color = ColorProvider(WidgetTokens.inkDim), fontSize = (18f * s).sp, fontWeight = FontWeight.Medium),
                             modifier = GlanceModifier.padding(start = (2f * s).dp, bottom = (4f * s).dp),
                         )
                     }
                     Text(
                         text = "/ ${goal}oz",
-                        style = TextStyle(color = ColorProvider(Tokens.inkDim), fontSize = (16f * s).sp, fontWeight = FontWeight.Medium),
+                        style = TextStyle(color = ColorProvider(WidgetTokens.inkDim), fontSize = (16f * s).sp, fontWeight = FontWeight.Medium),
                         modifier = GlanceModifier.padding(top = (4f * s).dp),
                     )
                 }
@@ -145,7 +139,7 @@ class WaterTrackerWidget : GlanceAppWidget() {
     /** Variant D ring: 192px tile, 300° track (7→5 o'clock, 60° bottom gap) + flush "+". */
     internal fun createRingBitmap(progress: Float): Bitmap {
         val scale = 3
-        val size = 192 * scale
+        val size = (WidgetGeometry.TILE * scale).toInt()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
@@ -154,7 +148,7 @@ class WaterTrackerWidget : GlanceAppWidget() {
         val strokeWidth = WidgetGeometry.STROKE * scale
 
         canvas.drawCircle(center, center, center, Paint().apply {
-            color = 0xFF0F1418.toInt(); style = Paint.Style.FILL; isAntiAlias = true
+            color = WidgetTokens.bg.toArgb(); style = Paint.Style.FILL; isAntiAlias = true
         })
 
         val rect = RectF(center - ringRadius, center - ringRadius, center + ringRadius, center + ringRadius)
@@ -162,13 +156,13 @@ class WaterTrackerWidget : GlanceAppWidget() {
         val sweepAngle = WidgetGeometry.SWEEP
 
         canvas.drawArc(rect, startAngle, sweepAngle, false, Paint().apply {
-            color = 0xFF2A3038.toInt(); style = Paint.Style.STROKE; this.strokeWidth = strokeWidth
+            color = WidgetTokens.track.toArgb(); style = Paint.Style.STROKE; this.strokeWidth = strokeWidth
             strokeCap = Paint.Cap.ROUND; isAntiAlias = true
         })
 
         if (progress > 0f) {
             canvas.drawArc(rect, startAngle, sweepAngle * progress, false, Paint().apply {
-                color = 0xFF7AA2FF.toInt()
+                color = WidgetTokens.accent.toArgb()
                 style = Paint.Style.STROKE; this.strokeWidth = strokeWidth
                 strokeCap = Paint.Cap.ROUND; isAntiAlias = true
             })
@@ -180,10 +174,10 @@ class WaterTrackerWidget : GlanceAppWidget() {
         val by = py * scale
         val btnR = (WidgetGeometry.PLUS_SIZE / 2f) * scale
         canvas.drawCircle(bx, by, btnR, Paint().apply {
-            color = 0xFF7AA2FF.toInt(); style = Paint.Style.FILL; isAntiAlias = true
+            color = WidgetTokens.accent.toArgb(); style = Paint.Style.FILL; isAntiAlias = true
         })
         val glyph = Paint().apply {
-            color = 0xFF0F1418.toInt(); isAntiAlias = true; textSize = 18f * scale
+            color = WidgetTokens.bg.toArgb(); isAntiAlias = true; textSize = 18f * scale
             textAlign = Paint.Align.CENTER; isFakeBoldText = true
         }
         canvas.drawText("+", bx, by - (glyph.descent() + glyph.ascent()) / 2f, glyph)

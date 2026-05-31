@@ -93,7 +93,6 @@ fun WaterApp() {
 
     // Entry add/edit sheet
     if (entrySheet != null) {
-        val scope = rememberCoroutineScope()
         val sheetState = rememberModalBottomSheetState()
         val current = entrySheet
         fun close() = scope.launch { sheetState.hide() }.invokeOnCompletion { entrySheet = null }
@@ -128,7 +127,6 @@ fun WaterApp() {
 
     // Settings (goal) sheet
     if (goalOpen) {
-        val scope = rememberCoroutineScope()
         val sheetState = rememberModalBottomSheetState()
         fun close() = scope.launch { sheetState.hide() }.invokeOnCompletion { goalOpen = false }
         ModalBottomSheet(
@@ -157,16 +155,16 @@ private fun SheetHandle() {
 }
 
 /**
- * Bottom navigation. Per the handoff, the prototype ships a single destination so the
- * nav is hidden; History/Stats are built and can be re-enabled by adding their items here.
+ * Bottom navigation across the app's three destinations (Today / History / Stats).
+ * The nav hides itself if it ever drops to a single destination.
  */
 @Composable
 private fun BottomNav(tab: String, setTab: (String) -> Unit) {
     data class NavItem(val id: String, val label: String, val icon: @Composable (Color) -> Unit)
     val items = listOf(
         NavItem("today", "Today") { c -> DropIcon(size = 22.dp, color = c) },
-        // NavItem("history", "History") { c -> ChartIcon(size = 22.dp, color = c) },
-        // NavItem("stats", "Stats") { c -> FlameIcon(size = 22.dp, color = c) },
+        NavItem("history", "History") { c -> ChartIcon(size = 22.dp, color = c) },
+        NavItem("stats", "Stats") { c -> FlameIcon(size = 22.dp, color = c) },
     )
     if (items.size < 2) return // single destination — hide the nav entirely
 
