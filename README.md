@@ -42,6 +42,19 @@ finishes in seconds. CI runs the `createDebug*CoverageReport` variants instead, 
 coverage instrumentation overhead, only because it uploads coverage to Coveralls. Reach for
 those locally only when you need a coverage report.
 
+### Pebble watchapp
+
+The watchapp's sync/queue/ring logic lives in a UI- and SDK-free core
+(`pebble/src/c/water_core.{c,h}`) so it can be unit-tested on the host with just
+a C compiler — no Pebble SDK, emulator, or watch needed:
+
+```bash
+cd pebble/test
+make test
+```
+
+CI runs the same `make test` on every PR.
+
 ## Project Layout
 
 | Path | Description |
@@ -49,4 +62,7 @@ those locally only when you need a coverage report.
 | `android-widget/app/src/main/java/com/watertracker/widget/` | Glance home-screen widget (`WaterTrackerWidget`, `AddWaterAction`) + host `MainActivity` |
 | `android-widget/app/src/main/java/com/watertracker/widget/app/` | Compose app — screens, components, icons, data model, DataStore repository, design tokens |
 | `android-widget/app/src/test/` | Unit tests for the data/logic layer |
+| `pebble/src/c/water.c` | Pebble watchapp — UI, persistence, AppMessage sync glue |
+| `pebble/src/c/water_core.{c,h}` | UI/SDK-free sync-queue, total, and ring logic (host-testable) |
+| `pebble/test/` | Host C unit tests for `water_core` + `Makefile` |
 | `water-tracker-compact.jsx` | Original design reference for the widget ring |
