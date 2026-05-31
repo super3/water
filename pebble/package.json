@@ -40,6 +40,21 @@
           "name": "MENU_ICON_DROPLET",
           "file": "images/menu_icon.png",
           "menuIcon": true
+        },
+        {
+          "type": "bitmap",
+          "name": "IMG_AB_PLUS",
+          "file": "images/ab_plus.png"
+        },
+        {
+          "type": "bitmap",
+          "name": "IMG_AB_GEAR",
+          "file": "images/ab_gear.png"
+        },
+        {
+          "type": "bitmap",
+          "name": "IMG_AB_MINUS",
+          "file": "images/ab_minus.png"
         }
       ]
     }

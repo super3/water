@@ -1,16 +1,28 @@
 #include "water_core.h"
 #include <string.h>
 
+const int WATER_DRINK_SIZES[WATER_DRINK_SIZE_COUNT] = { 8, 12, 16, 24 };
+const int WATER_GOALS[WATER_GOAL_COUNT] = { 48, 64, 80, 100, 128 };
+
+static int next_in_list(const int *list, int n, int current) {
+  for (int i = 0; i < n; i++) {
+    if (list[i] == current) return list[(i + 1) % n];
+  }
+  return list[0];  // unknown value: snap to the first option
+}
+
 void water_init(WaterState *s) {
   memset(s, 0, sizeof(*s));
   s->goal_oz = DEFAULT_GOAL_OZ;
+  s->drink_oz = GLASS_OZ;
 }
 
 bool water_enqueue_add(WaterState *s, uint32_t now) {
   if (s->queue_len >= MAX_PENDING) return false;  // queue full (very unlikely)
-  PendingAdd op = { .seq = s->next_seq++, .amount = GLASS_OZ, .ts = now };
+  int amount = s->drink_oz > 0 ? s->drink_oz : GLASS_OZ;
+  PendingAdd op = { .seq = s->next_seq++, .amount = amount, .ts = now };
   s->queue[s->queue_len++] = op;
-  s->local_total += GLASS_OZ;
+  s->local_total += amount;
   return true;
 }
 
@@ -78,4 +90,12 @@ void water_clamp_queue(WaterState *s) {
 
 uint32_t water_take_seq(WaterState *s) {
   return s->next_seq++;
+}
+
+int water_next_drink_size(int current) {
+  return next_in_list(WATER_DRINK_SIZES, WATER_DRINK_SIZE_COUNT, current);
+}
+
+int water_next_goal(int current) {
+  return next_in_list(WATER_GOALS, WATER_GOAL_COUNT, current);
 }

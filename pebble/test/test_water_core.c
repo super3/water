@@ -31,9 +31,38 @@ static void test_init_defaults(void) {
   water_init(&s);
   CHECK(s.local_total == 0);
   CHECK(s.goal_oz == DEFAULT_GOAL_OZ);
+  CHECK(s.drink_oz == GLASS_OZ);
   CHECK(s.next_seq == 0);
   CHECK(s.queue_len == 0);
   CHECK(s.inflight == false);
+}
+
+static void test_drink_size_cycle_and_enqueue(void) {
+  // Cycling walks the option list and wraps around.
+  CHECK(water_next_drink_size(8) == 12);
+  CHECK(water_next_drink_size(12) == 16);
+  CHECK(water_next_drink_size(16) == 24);
+  CHECK(water_next_drink_size(24) == 8);              // wraps
+  CHECK(water_next_drink_size(999) == WATER_DRINK_SIZES[0]);  // unknown snaps to first
+
+  // Enqueue logs the configured drink size, not a hardcoded glass.
+  WaterState s;
+  water_init(&s);
+  s.drink_oz = 16;
+  CHECK(water_enqueue_add(&s, 100) == true);
+  CHECK(s.local_total == 16);
+  CHECK(s.queue[0].amount == 16);
+
+  // A zero/garbage drink size falls back to GLASS_OZ rather than logging 0.
+  s.drink_oz = 0;
+  CHECK(water_enqueue_add(&s, 101) == true);
+  CHECK(s.queue[1].amount == GLASS_OZ);
+}
+
+static void test_goal_cycle(void) {
+  CHECK(water_next_goal(48) == 64);
+  CHECK(water_next_goal(128) == 48);                  // wraps
+  CHECK(water_next_goal(7) == WATER_GOALS[0]);        // unknown snaps to first
 }
 
 static void test_enqueue_add(void) {
@@ -313,6 +342,8 @@ static void test_persist_blob_roundtrips(void) {
 
 int main(void) {
   RUN(test_init_defaults);
+  RUN(test_drink_size_cycle_and_enqueue);
+  RUN(test_goal_cycle);
   RUN(test_enqueue_add);
   RUN(test_enqueue_respects_cap);
   RUN(test_undo_pending);

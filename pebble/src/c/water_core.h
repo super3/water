@@ -22,6 +22,13 @@
 #define GLASS_OZ        8   // matches WaterRepository.INCREMENT
 #define MAX_PENDING     16  // queue cap (16 * 12B = 192B, under the 256B persist limit)
 
+// Selectable drink sizes and daily goals offered by the options menu. Kept
+// here (rather than in the UI) so the cycling logic stays host-testable.
+#define WATER_DRINK_SIZE_COUNT 4
+#define WATER_GOAL_COUNT       5
+extern const int WATER_DRINK_SIZES[WATER_DRINK_SIZE_COUNT];
+extern const int WATER_GOALS[WATER_GOAL_COUNT];
+
 typedef struct {
   uint32_t seq;     // unique, monotonic id for dedupe on the phone
   int32_t amount;   // oz logged
@@ -31,6 +38,7 @@ typedef struct {
 typedef struct {
   int local_total;            // optimistic display total
   int goal_oz;
+  int drink_oz;              // oz added per UP tap (configurable in options)
   uint32_t next_seq;
   PendingAdd queue[MAX_PENDING];
   int queue_len;
@@ -84,5 +92,10 @@ void water_clamp_queue(WaterState *s);
 
 // Take the next seq value, advancing the counter.
 uint32_t water_take_seq(WaterState *s);
+
+// Options cycling: return the next value after `current` in the option list,
+// wrapping around. If `current` isn't a listed option, returns the first one.
+int water_next_drink_size(int current);
+int water_next_goal(int current);
 
 #endif  // WATER_CORE_H
