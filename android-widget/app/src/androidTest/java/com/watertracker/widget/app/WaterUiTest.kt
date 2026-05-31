@@ -69,10 +69,47 @@ class WaterUiTest {
     }
 
     @Test
+    fun historyScreen_rendersAndTogglesMonth() {
+        val now = System.currentTimeMillis()
+        val day = 24L * 60 * 60 * 1000
+        val entries = listOf(
+            Entry(1, now, 70),             // today — meets the 64 oz goal
+            Entry(2, now - day, 64),       // yesterday — meets goal
+            Entry(3, now - 2 * day, 30),   // under goal
+        )
+        rule.setContent {
+            HistoryScreen(entries = entries, goal = 64, onEditEntry = {})
+        }
+        rule.onNodeWithText("History").assertExists()
+        rule.onNodeWithText("Week").assertExists()
+        rule.onNodeWithText("Month").performClick() // 30-day view: the >12-bar chart branch
+        rule.onNodeWithText("History").assertExists()
+    }
+
+    @Test
+    fun statsScreen_renders() {
+        val now = System.currentTimeMillis()
+        val day = 24L * 60 * 60 * 1000
+        val entries = listOf(
+            Entry(1, now, 70),               // today meets goal — starts a streak
+            Entry(2, now - day, 64),         // yesterday meets goal — streak of 2
+            Entry(3, now - 3 * day, 1200),   // big day: total ≥ 1000 ("k" format) + best day
+            Entry(4, now - 5 * day, 40),     // partial day — heatmap accent (not "good") cell
+        )
+        rule.setContent {
+            StatsScreen(entries = entries, goal = 64)
+        }
+        rule.onNodeWithText("Stats").assertExists()
+        rule.onNodeWithText("Less").assertExists() // heatmap legend
+        rule.onNodeWithText("Goal").assertExists()
+    }
+
+    @Test
     fun sharedComponentsAndIcons_render() {
         rule.setContent {
             Column {
                 Ring(value = 40, goal = 64)
+                Ring(value = 80, goal = 64) // over goal — the "reached" (good-color) branch
                 BarChart(
                     data = listOf(
                         BarDatum(LocalDate.now().minusDays(1), 50, "T"),
