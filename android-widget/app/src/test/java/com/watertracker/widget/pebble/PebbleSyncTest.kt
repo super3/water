@@ -46,23 +46,23 @@ class PebbleSyncTest {
         scope.cancel()
     }
 
-    private fun todaySumOf(s: DataStore<Preferences>) = runBlocking {
-        sumForDay(WaterRepository.snapshot(s).entries, LocalDate.now())
-    }
+    /** Today's logged total in [store]. Suspends (no nested runBlocking) — call inside a test's runBlocking. */
+    private suspend fun todaySum(): Int =
+        sumForDay(WaterRepository.snapshot(store).entries, LocalDate.now())
 
     @Test
     fun log_addsEntryTodayAndReportsChange() = runBlocking {
         val nowSec = System.currentTimeMillis() / 1000
         val changed = applyWatchOp(store, seq = 1L, logOz = 12, logTsSec = nowSec, removeLast = false)
         assertTrue(changed)
-        assertEquals(12, todaySumOf(store))
+        assertEquals(12, todaySum())
     }
 
     @Test
     fun log_withoutTimestamp_stillLandsToday() = runBlocking {
         val changed = applyWatchOp(store, seq = null, logOz = 8, logTsSec = null, removeLast = false)
         assertTrue(changed)
-        assertEquals(8, todaySumOf(store))
+        assertEquals(8, todaySum())
     }
 
     @Test
@@ -71,7 +71,7 @@ class PebbleSyncTest {
         // Same seq resent (e.g. a lost ACK) must not apply again.
         val again = applyWatchOp(store, seq = 5L, logOz = 16, logTsSec = null, removeLast = false)
         assertFalse(again)
-        assertEquals(16, todaySumOf(store))
+        assertEquals(16, todaySum())
     }
 
     @Test
@@ -79,7 +79,7 @@ class PebbleSyncTest {
         applyWatchOp(store, seq = 5L, logOz = 10, logTsSec = null, removeLast = false)
         val changed = applyWatchOp(store, seq = 6L, logOz = 10, logTsSec = null, removeLast = false)
         assertTrue(changed)
-        assertEquals(20, todaySumOf(store))
+        assertEquals(20, todaySum())
     }
 
     @Test
@@ -88,15 +88,15 @@ class PebbleSyncTest {
         applyWatchOp(store, seq = 2L, logOz = 16, logTsSec = null, removeLast = false)
         val changed = applyWatchOp(store, seq = 3L, logOz = null, logTsSec = null, removeLast = true)
         assertTrue(changed)
-        // One of the two entries removed; total drops below the 24oz that both summed to.
-        assertTrue(todaySumOf(store) < 24)
+        // One of the two entries was removed, so the 24oz total drops.
+        assertTrue(todaySum() < 24)
     }
 
     @Test
     fun removeLast_withNothingToday_reportsNoChange() = runBlocking {
         val changed = applyWatchOp(store, seq = 1L, logOz = null, logTsSec = null, removeLast = true)
         assertFalse(changed)
-        assertEquals(0, todaySumOf(store))
+        assertEquals(0, todaySum())
     }
 
     @Test
