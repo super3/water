@@ -143,7 +143,7 @@ class WaterTrackerWidget : GlanceAppWidget() {
     }
 
     /** Variant D ring: 192px tile, 300° track (7→5 o'clock, 60° bottom gap) + flush "+". */
-    private fun createRingBitmap(progress: Float): Bitmap {
+    internal fun createRingBitmap(progress: Float): Bitmap {
         val scale = 3
         val size = 192 * scale
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

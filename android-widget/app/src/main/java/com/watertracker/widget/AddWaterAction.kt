@@ -14,8 +14,16 @@ class AddWaterAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        WaterRepository.addEntry(context, WaterRepository.INCREMENT, System.currentTimeMillis())
+        logIncrement(context)
         WaterTrackerWidget().update(context, glanceId)
-        pushStateToPebble(context)
     }
+}
+
+/**
+ * Persists one widget increment and pushes the new totals to the watch — the part of the "+"
+ * action with no GlanceId dependency, so it can be exercised by an instrumented test.
+ */
+internal suspend fun logIncrement(context: Context) {
+    WaterRepository.addEntry(context, WaterRepository.INCREMENT, System.currentTimeMillis())
+    pushStateToPebble(context)
 }

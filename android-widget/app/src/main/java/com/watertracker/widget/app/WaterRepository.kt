@@ -30,6 +30,10 @@ object WaterRepository {
     // High-water mark of the last watch op seq applied, for de-duping resent watch logs.
     private val LAST_WATCH_SEQ = longPreferencesKey("last_watch_seq")
 
+    // The shared DataStore for [context], exposed module-internal so the watch-sync logic in
+    // PebbleSync can run against a file-backed store in JVM unit tests (no emulator needed).
+    internal fun store(context: Context): DataStore<Preferences> = context.waterStore
+
     // ── Public API (Context-based) — delegates to the DataStore-based impl below. ──
     fun stateFlow(context: Context): Flow<WaterState> = stateFlow(context.waterStore)
     suspend fun snapshot(context: Context): WaterState = snapshot(context.waterStore)
