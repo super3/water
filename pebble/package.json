@@ -1,12 +1,12 @@
 {
-  "name": "water",
+  "name": "tapsip",
   "author": "shawn",
   "version": "1.0.0",
   "keywords": ["pebble-app"],
   "private": true,
   "dependencies": {},
   "pebble": {
-    "displayName": "Water",
+    "displayName": "TapSip",
     "uuid": "6b329be5-682a-4283-892b-d596790bdfb1",
     "sdkVersion": "3",
     "enableMultiJS": false,
@@ -34,7 +34,14 @@
       }
     },
     "resources": {
-      "media": []
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "MENU_ICON_DROPLET",
+          "file": "images/menu_icon.png",
+          "menuIcon": true
+        }
+      ]
     }
   }
 }
