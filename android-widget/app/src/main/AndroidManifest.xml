@@ -41,6 +41,19 @@
             </intent-filter>
         </service>
 
+        <!-- Refreshes the widget when the local day rolls over (or the clock/timezone
+             changes), so the daily oz total resets at local midnight without waiting
+             for the next interaction. -->
+        <receiver
+            android:name=".DayChangeReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>
