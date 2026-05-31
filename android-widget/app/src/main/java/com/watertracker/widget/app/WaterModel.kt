@@ -83,3 +83,19 @@ fun decodeEntries(s: String): List<Entry> {
 fun timestampFor(day: LocalDate): Long =
     if (day == LocalDate.now()) System.currentTimeMillis()
     else day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+
+/**
+ * Current streak: consecutive days, counting back from today, whose total met the goal.
+ * An in-progress today that hasn't hit the goal yet does not break the streak — counting
+ * simply starts from yesterday in that case. Design: header "🔥 N" pill.
+ */
+fun currentStreak(entries: List<Entry>, goal: Int, today: LocalDate = LocalDate.now()): Int {
+    if (goal <= 0) return 0
+    var day = if (sumForDay(entries, today) >= goal) today else today.minusDays(1)
+    var streak = 0
+    while (sumForDay(entries, day) >= goal) {
+        streak++
+        day = day.minusDays(1)
+    }
+    return streak
+}

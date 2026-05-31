@@ -411,3 +411,59 @@ fun PrimaryButton(label: String, modifier: Modifier = Modifier, onClick: () -> U
         contentAlignment = Alignment.Center,
     ) { Text(label, fontSize = 16.sp, fontWeight = FontWeight.W800, color = WT.onAccent, fontFamily = WT.font) }
 }
+
+/**
+ * "Custom" quick-add chip (design: Home Widget + App.html). Mirrors QuickChip's look but opens
+ * a small dialog to log an arbitrary oz amount.
+ */
+@Composable
+private fun CustomChip(context: android.content.Context, scope: kotlinx.coroutines.CoroutineScope, modifier: Modifier = Modifier) {
+    var show by remember { mutableStateOf(false) }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(WaterColors.card)
+            .clickable { show = true }
+            .padding(vertical = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("Custom", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = WaterColors.ink)
+    }
+    if (show) {
+        var text by remember { mutableStateOf("") }
+        val oz = text.toIntOrNull() ?: 0
+        AlertDialog(
+            onDismissRequest = { show = false },
+            containerColor = WaterColors.card,
+            title = { Text("Custom amount", color = WaterColors.ink) },
+            text = {
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it.filter(Char::isDigit).take(4) },
+                    singleLine = true,
+                    textStyle = TextStyle(color = WaterColors.ink, fontSize = 20.sp),
+                    cursorBrush = SolidColor(WaterColors.accent),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    decorationBox = { inner ->
+                        if (text.isEmpty()) Text("oz", color = WaterColors.inkDim, fontSize = 20.sp)
+                        inner()
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (oz > 0) {
+                        scope.launch {
+                            WaterRepository.addEntry(context, oz, System.currentTimeMillis())
+                            pushStateToPebble(context)
+                        }
+                        show = false
+                    }
+                }) { Text("Add", color = WaterColors.accent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { show = false }) { Text("Cancel", color = WaterColors.inkDim) }
+            },
+        )
+    }
+}
