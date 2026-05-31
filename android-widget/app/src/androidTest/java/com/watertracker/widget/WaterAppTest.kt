@@ -1,6 +1,8 @@
 package com.watertracker.widget
 
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -21,7 +23,8 @@ class WaterAppTest {
 
     @Test
     fun launches_andQuickAddFires() {
-        rule.onNodeWithText("Today").assertExists()
+        // "Today" appears in both the day-stepper header and the bottom nav, so match the set.
+        rule.onAllNodesWithText("Today").onFirst().assertExists()
         rule.onNodeWithText("+8 oz").performClick() // quickAdd -> persist
     }
 
