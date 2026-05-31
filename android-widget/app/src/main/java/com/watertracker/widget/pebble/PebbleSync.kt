@@ -1,6 +1,8 @@
 package com.watertracker.widget.pebble
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.glance.appwidget.updateAll
 import com.watertracker.widget.WaterTrackerWidget
 import com.watertracker.widget.app.WaterRepository
@@ -67,6 +69,43 @@ suspend fun pushStateToPebble(context: Context) {
 }
 
 /**
+ * Applies one decoded watch op to [store], returning whether stored state changed (so the
+ * caller can decide to refresh the widget). This is the pure persistence logic with no Android
+ * side effects, so it runs against a file-backed DataStore in JVM unit tests (no emulator).
+ *
+ *  - De-dups resent ops by a monotonic high-water mark: a lost ACK makes the watch resend the
+ *    same [seq]; we skip applying it (but the caller still ACKs + echoes so the watch advances).
+ *  - [logOz] writes an entry at the watch's timestamp ([logTsSec], unix seconds) so offline logs
+ *    land on the right day; falling back to now when absent.
+ *  - [removeLast] deletes the most recent entry logged today (DOWN on the watch).
+ */
+internal suspend fun applyWatchOp(
+    store: DataStore<Preferences>,
+    seq: Long?,
+    logOz: Int?,
+    logTsSec: Long?,
+    removeLast: Boolean,
+): Boolean {
+    if (seq != null && seq <= WaterRepository.lastWatchSeq(store)) return false
+
+    var changed = false
+    if (logOz != null) {
+        val ts = logTsSec?.times(1000L) ?: System.currentTimeMillis()
+        WaterRepository.addEntry(store, logOz, ts)
+        changed = true
+    }
+    if (removeLast) {
+        val state = WaterRepository.snapshot(store)
+        entriesForDay(state.entries, LocalDate.now()).firstOrNull()?.let { last ->
+            WaterRepository.deleteEntry(store, last.id)
+            changed = true
+        }
+    }
+    if (seq != null) WaterRepository.setLastWatchSeq(store, seq)
+    return changed
+}
+
+/**
  * Receives AppMessages from the watch. The Core Devices app binds this service when
  * our watchapp is open (we are listed in the watchapp's package.json companionApp):
  *  - LogOz       -> write an entry through WaterRepository (app + widget update via the
@@ -82,33 +121,14 @@ class PebbleListenerService : BasePebbleListenerService() {
         watch: WatchIdentifier,
     ): ReceiveResult {
         val app = applicationContext
-
-        // De-dup resent ops by a monotonic high-water mark. A lost ACK makes the watch
-        // resend the same seq; skip applying it (but still ACK + echo so the watch advances).
-        val seq = data.intValue(PebbleProtocol.KEY_WATCH_SEQ)
-        val alreadyApplied = seq != null && seq <= WaterRepository.lastWatchSeq(app)
-
-        if (!alreadyApplied) {
-            val logOz = data.intValue(PebbleProtocol.KEY_LOG_OZ)?.toInt()
-            if (logOz != null) {
-                // Record at the watch's timestamp so offline logs land on the right day.
-                val ts = data.intValue(PebbleProtocol.KEY_LOG_TS)?.times(1000L) ?: System.currentTimeMillis()
-                WaterRepository.addEntry(app, logOz, ts)
-                WaterTrackerWidget().updateAll(app)
-            }
-
-            // RemoveLast: delete the most recent entry logged today (DOWN on the watch).
-            if (data.containsKey(PebbleProtocol.KEY_REMOVE_LAST)) {
-                val state = WaterRepository.snapshot(app)
-                entriesForDay(state.entries, LocalDate.now()).firstOrNull()?.let { last ->
-                    WaterRepository.deleteEntry(app, last.id)
-                    WaterTrackerWidget().updateAll(app)
-                }
-            }
-
-            if (seq != null) WaterRepository.setLastWatchSeq(app, seq)
-        }
-
+        val changed = applyWatchOp(
+            store = WaterRepository.store(app),
+            seq = data.intValue(PebbleProtocol.KEY_WATCH_SEQ),
+            logOz = data.intValue(PebbleProtocol.KEY_LOG_OZ)?.toInt(),
+            logTsSec = data.intValue(PebbleProtocol.KEY_LOG_TS),
+            removeLast = data.containsKey(PebbleProtocol.KEY_REMOVE_LAST),
+        )
+        if (changed) WaterTrackerWidget().updateAll(app)
         // RequestSync, a log, or a removal all get a fresh authoritative snapshot back.
         pushStateToPebble(app)
         return ReceiveResult.Ack
