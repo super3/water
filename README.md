@@ -2,6 +2,7 @@
 
 [![Tests](https://img.shields.io/github/actions/workflow/status/super3/water/tests.yml?branch=main&label=tests)](https://github.com/super3/water/actions/workflows/tests.yml)
 [![Coverage](https://coveralls.io/repos/github/super3/water/badge.svg?branch=main)](https://coveralls.io/github/super3/water?branch=main)
+[![Pebble coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/super3/water/badges/pebble-coverage.json)](https://github.com/super3/water/actions/workflows/tests.yml)
 
 An Android water-intake tracker — a Jetpack Compose app plus a home-screen widget that share the same data.
 
@@ -50,10 +51,13 @@ a C compiler — no Pebble SDK, emulator, or watch needed:
 
 ```bash
 cd pebble/test
-make test
+make test          # build + run the unit tests
+make coverage      # line coverage of water_core via gcov
 ```
 
-CI runs the same `make test` on every PR.
+CI runs `make test` on every PR. On `main` it also measures coverage with
+`gcov` and publishes the **Pebble coverage** badge above to an orphan `badges`
+branch (via a shields.io endpoint, no external service required).
 
 ## Project Layout
 
