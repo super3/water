@@ -14,7 +14,7 @@ import java.time.LocalDate
 
 /**
  * Instrumented tests for the home-screen widget glue that needs a real Android runtime:
- * the ring [Bitmap] drawing (android.graphics), the receiver wiring, and the "+" action's
+ * the ring [android.graphics.Bitmap] drawing, the receiver wiring, and the "+" action's
  * persistence. The Glance layout itself is verified on a device via the rest of the suite.
  */
 @RunWith(AndroidJUnit4::class)
