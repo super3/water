@@ -35,8 +35,6 @@ jobs:
 
   pebble:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write  # to push the coverage badge to the orphan `badges` branch
     steps:
       - uses: actions/checkout@v4
       - name: Build and run Pebble core tests
@@ -44,26 +42,7 @@ jobs:
         run: make test
       - name: Measure core coverage
         working-directory: pebble/test
-        run: sh coverage.sh badge.json && cat badge.json
-      # Publish the shields.io endpoint badge only from main; PRs just compute it.
-      # The badge lives on an orphan `badges` branch so it never clutters main
-      # history or retriggers this workflow (which only runs on main/PRs to main).
-      - name: Publish coverage badge
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GIT_AUTHOR_NAME: github-actions[bot]
-          GIT_AUTHOR_EMAIL: github-actions[bot]@users.noreply.github.com
-          GIT_COMMITTER_NAME: github-actions[bot]
-          GIT_COMMITTER_EMAIL: github-actions[bot]@users.noreply.github.com
-        run: |
-          cp pebble/test/badge.json "$RUNNER_TEMP/pebble-coverage.json"
-          git fetch origin badges && git checkout badges \
-            || { git checkout --orphan badges && git rm -rf . >/dev/null 2>&1 || true; }
-          cp "$RUNNER_TEMP/pebble-coverage.json" pebble-coverage.json
-          git add pebble-coverage.json
-          git diff --cached --quiet && { echo "badge unchanged"; exit 0; }
-          git commit -m "Update Pebble coverage badge [skip ci]"
-          git push origin badges
+        run: make coverage
 
   instrumented:
     runs-on: ubuntu-latest

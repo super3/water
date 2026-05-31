@@ -9,4 +9,3 @@ test/cov
 test/*.gcda
 test/*.gcno
 test/*.gcov
-test/badge.json

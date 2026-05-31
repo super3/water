@@ -24,4 +24,4 @@ coverage:
 	sh coverage.sh
 
 clean:
-	rm -f $(BIN) cov cov-*.gcda cov-*.gcno *.gcov badge.json
+	rm -f $(BIN) cov cov-*.gcda cov-*.gcno *.gcov
