@@ -2,3 +2,10 @@ build/
 .lock-waf*
 *.pbw
 node_modules/
+
+# Host test + coverage artifacts
+test/run_tests
+test/cov
+test/*.gcda
+test/*.gcno
+test/*.gcov

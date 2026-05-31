@@ -1,0 +1,88 @@
+#ifndef WATER_CORE_H
+#define WATER_CORE_H
+
+// ---------------------------------------------------------------------------
+// water_core — the UI-free, SDK-free heart of the Water watchapp.
+//
+// All of the offline-sync queue logic, the optimistic total, and the ring
+// math live here as pure functions over a single WaterState struct. Nothing
+// in this file touches the Pebble SDK (no persist_*, app_message_*, layers,
+// or time()), so it compiles and runs on a plain host C compiler and can be
+// unit-tested without a watch, an emulator, or the Pebble SDK.
+//
+// water.c owns the side effects: persistence, AppMessage, timers, and the UI.
+// It keeps one WaterState, calls into here to mutate it, and persists/redraws
+// afterwards.
+// ---------------------------------------------------------------------------
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#define DEFAULT_GOAL_OZ 64  // matches WT_GOAL_DEFAULT on Android
+#define GLASS_OZ        8   // matches WaterRepository.INCREMENT
+#define MAX_PENDING     16  // queue cap (16 * 12B = 192B, under the 256B persist limit)
+
+typedef struct {
+  uint32_t seq;     // unique, monotonic id for dedupe on the phone
+  int32_t amount;   // oz logged
+  uint32_t ts;      // unix seconds, when logged on the watch
+} PendingAdd;
+
+typedef struct {
+  int local_total;            // optimistic display total
+  int goal_oz;
+  uint32_t next_seq;
+  PendingAdd queue[MAX_PENDING];
+  int queue_len;
+  bool inflight;              // a queue op is currently awaiting ACK
+  uint32_t inflight_seq;
+} WaterState;
+
+// Reset to an empty state with the default goal.
+void water_init(WaterState *s);
+
+// Enqueue a "+1 glass" op stamped with `now`, bumping the optimistic total.
+// Returns false (and changes nothing) when the queue is already at MAX_PENDING.
+bool water_enqueue_add(WaterState *s, uint32_t now);
+
+// Undo the most recent *unsynced* add locally. Returns true if an op was
+// dropped, or false when the queue is empty (caller should ask the phone to
+// remove its last entry instead).
+bool water_undo_pending(WaterState *s);
+
+// Peek the op that should be flushed next. Returns false when nothing can be
+// sent right now (queue empty or a send is already in flight).
+bool water_peek_flush(const WaterState *s, PendingAdd *out);
+
+// Record that the op with `seq` is now in flight (awaiting ACK).
+void water_mark_inflight(WaterState *s, uint32_t seq);
+
+// The in-flight op was ACKed: remove it from the queue by seq and clear the
+// in-flight flag. No-op when nothing is in flight.
+void water_ack_inflight(WaterState *s);
+
+// The in-flight send failed: clear the flag, leaving the op queued for retry.
+void water_clear_inflight(WaterState *s);
+
+// Apply an inbound update from the phone. The goal is always adopted when
+// present; the total is adopted only when fully synced (empty queue and no
+// in-flight op), so an echo can never clobber optimistic logs.
+void water_apply_remote(WaterState *s, bool has_goal, int goal,
+                        bool has_today, int today);
+
+// True when applying a remote `today` would actually change the local total
+// (i.e. the state is fully synced). Lets the caller decide whether to persist.
+bool water_should_adopt_total(const WaterState *s);
+
+// Ring fill end-angle for the given full-circle angle (Pebble's
+// TRIG_MAX_ANGLE). Clamps the total to [0, goal] and treats a non-positive
+// goal as the default.
+int32_t water_ring_end_angle(const WaterState *s, int32_t trig_max_angle);
+
+// Clamp queue_len into [0, MAX_PENDING] after loading from persistence.
+void water_clamp_queue(WaterState *s);
+
+// Take the next seq value, advancing the counter.
+uint32_t water_take_seq(WaterState *s);
+
+#endif  // WATER_CORE_H

@@ -33,6 +33,17 @@ jobs:
           flag-name: unit
           parallel: true
 
+  pebble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run Pebble core tests
+        working-directory: pebble/test
+        run: make test
+      - name: Measure core coverage
+        working-directory: pebble/test
+        run: make coverage
+
   instrumented:
     runs-on: ubuntu-latest
     steps:
