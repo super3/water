@@ -91,4 +91,28 @@ class WaterRepositoryTest {
         val s = WaterRepository.stateFlow(store).first()
         assertEquals(32, s.entries.sumOf { it.amount })
     }
+
+    @Test
+    fun addEntry_preservesTimestamp() = runBlocking {
+        WaterRepository.addEntry(store, amount = 8, ts = 1_700_000_000_000L)
+        assertEquals(1_700_000_000_000L, WaterRepository.snapshot(store).entries.first().ts)
+    }
+
+    @Test
+    fun lastWatchSeq_defaultsToZero() = runBlocking {
+        assertEquals(0L, WaterRepository.lastWatchSeq(store))
+    }
+
+    @Test
+    fun setLastWatchSeq_persists() = runBlocking {
+        WaterRepository.setLastWatchSeq(store, 42L)
+        assertEquals(42L, WaterRepository.lastWatchSeq(store))
+    }
+
+    @Test
+    fun setLastWatchSeq_overwritesWithLatest() = runBlocking {
+        WaterRepository.setLastWatchSeq(store, 7L)
+        WaterRepository.setLastWatchSeq(store, 9L)
+        assertEquals(9L, WaterRepository.lastWatchSeq(store))
+    }
 }

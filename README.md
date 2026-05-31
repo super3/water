@@ -33,8 +33,14 @@ cd android-widget
 
 ```bash
 cd android-widget
-./gradlew :app:testDebugUnitTest  # local JVM unit tests (no device needed)
+./gradlew :app:testDebugUnitTest                  # fast local JVM unit tests (no device needed)
+./gradlew :app:connectedDebugAndroidTest          # instrumented UI tests (needs a device/emulator)
 ```
+
+For day-to-day work prefer `testDebugUnitTest` — it skips JaCoCo instrumentation and
+finishes in seconds. CI runs the `createDebug*CoverageReport` variants instead, which add
+coverage instrumentation overhead, only because it uploads coverage to Coveralls. Reach for
+those locally only when you need a coverage report.
 
 ## Project Layout
 
