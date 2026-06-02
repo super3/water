@@ -23,7 +23,7 @@ class WaterAppTest {
 
     @Test
     fun launches_andQuickAddFires() {
-        // "Today" appears in both the day-stepper header and the bottom nav, so match the set.
+        // "Today" is the day-stepper header on the dashboard.
         rule.onAllNodesWithText("Today").onFirst().assertExists()
         rule.onNodeWithText("+8 oz").performClick() // quickAdd -> persist
     }

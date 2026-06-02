@@ -187,28 +187,6 @@ fun BarChart(
     }
 }
 
-// ── Goal-met heatmap ──────────────────────────────────────────────────────────
-data class DayCell(val key: LocalDate, val frac: Float)
-
-@Composable
-fun Heatmap(weeks: List<List<DayCell>>) {
-    val cell = 15.dp
-    val gap = 4.dp
-    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-        weeks.forEach { col ->
-            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                col.forEach { day ->
-                    val bg = if (day.frac > 0f) {
-                        val lvl = if (day.frac >= 1f) WT.good else WT.accent
-                        tint(lvl, min(0.25f + day.frac * 0.75f, 1f))
-                    } else WT.track
-                    Box(Modifier.size(cell).clip(RoundedCornerShape(4.dp)).background(bg))
-                }
-            }
-        }
-    }
-}
-
 // ── Entry row ───────────────────────────────────────────────────────────────
 @Composable
 fun EntryRow(entry: Entry, onTap: (Entry) -> Unit, accent: androidx.compose.ui.graphics.Color = WT.accent) {
@@ -286,17 +264,3 @@ fun SectionHead(title: String, right: @Composable (() -> Unit)? = null) {
     }
 }
 
-// ── Summary stat card ──
-@Composable
-fun StatCard(label: String, value: String, unit: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(WT.card).padding(horizontal = 16.dp, vertical = 14.dp),
-    ) {
-        Text(label.uppercase(), fontSize = 12.sp, fontWeight = FontWeight.W800, letterSpacing = 0.08.em, color = WT.faint, fontFamily = WT.font)
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(value, Modifier.alignByBaseline(), fontSize = 26.sp, fontWeight = FontWeight.W800, color = WT.ink, letterSpacing = (-0.02f).em, fontFamily = WT.font)
-            Text(unit, Modifier.alignByBaseline(), fontSize = 13.sp, fontWeight = FontWeight.W700, color = WT.dim, fontFamily = WT.font)
-        }
-    }
-}
