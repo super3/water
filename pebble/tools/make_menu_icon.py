@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the TapSip Pebble menu icon: a 25x25 white water droplet on a
+"""Generate the TapSip Pebble menu icon: a 25x25 black water droplet on a
 transparent background. Pure stdlib (no PIL) so it runs anywhere. The Pebble
 SDK reduces this to the launcher's bit depth at build time; hard edges are fine.
+
+The droplet is black, not white: the system launcher draws the menu icon over a
+light/white row background, so a white droplet was invisible unless highlighted.
 
 Regenerate with:  python3 tools/make_menu_icon.py
 """
@@ -34,7 +37,7 @@ def main():
         raw.append(0)                 # PNG scanline filter: none
         for x in range(W):
             if inside(x + 0.5, y + 0.5):
-                raw += bytes((255, 255, 255, 255))   # opaque white
+                raw += bytes((0, 0, 0, 255))         # opaque black
             else:
                 raw += bytes((0, 0, 0, 0))           # transparent
 

@@ -105,29 +105,12 @@ class WaterModelTest {
         assertEquals(0, currentStreak(entries, 64))
     }
 
-    // ── longestStreak ───────────────────────────────────────────────────────
-    @Test fun longestStreak_findsLongestRunInWindow() {
-        // Met on today-5, today-4, today-3 (3 in a row); today-1 met alone. Longest = 3.
-        val entries = listOf(
-            metDay(1, today.minusDays(5)),
-            metDay(2, today.minusDays(4)),
-            metDay(3, today.minusDays(3)),
-            metDay(4, today.minusDays(1)),
-        )
-        assertEquals(3, longestStreak(entries, 64, lookback = 7))
-    }
-
     // ── formatTime ────────────────────────────────────────────────────────────
     @Test fun formatTime_uses12HourClock() {
         assertEquals("7:30 AM", formatTime(tsOn(today, 7, 30)))
         assertEquals("1:05 PM", formatTime(tsOn(today, 13, 5)))
         assertEquals("12:00 PM", formatTime(tsOn(today, 12, 0)))
         assertEquals("12:00 AM", formatTime(tsOn(today, 0, 0)))
-    }
-
-    // ── formatDayLabel ──────────────────────────────────────────────────────
-    @Test fun formatDayLabel_isWeekdayMonthDay() {
-        assertEquals("Friday, May 29", formatDayLabel(LocalDate.of(2026, 5, 29)))
     }
 
     // ── timestampFor ──────────────────────────────────────────────────────────

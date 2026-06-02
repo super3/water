@@ -5,7 +5,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.max
 
 /** A single logged amount of water. Mirrors `Entry = { id, ts, amount }`. */
 data class Entry(val id: Int, val ts: Long, val amount: Int)
@@ -14,7 +13,6 @@ const val WT_GOAL_DEFAULT = 64 // oz
 
 private val zone: ZoneId get() = ZoneId.systemDefault()
 private val timeFmt = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
-private val dayLabelFmt = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
 
 fun dayOf(ts: Long): LocalDate = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
 
@@ -43,22 +41,8 @@ fun currentStreak(entries: List<Entry>, goal: Int): Int {
     return s
 }
 
-fun longestStreak(entries: List<Entry>, goal: Int, lookback: Int = 63): Int {
-    val today = LocalDate.now()
-    var best = 0
-    var run = 0
-    for (i in lookback - 1 downTo 0) {
-        val d = today.minusDays(i.toLong())
-        if (sumForDay(entries, d) >= goal) run++ else run = 0
-        best = max(best, run)
-    }
-    return best
-}
-
 fun formatTime(ts: Long): String =
     Instant.ofEpochMilli(ts).atZone(zone).toLocalTime().format(timeFmt)
-
-fun formatDayLabel(day: LocalDate): String = day.format(dayLabelFmt)
 
 fun nextId(entries: List<Entry>): Int = (entries.maxOfOrNull { it.id } ?: 0) + 1
 

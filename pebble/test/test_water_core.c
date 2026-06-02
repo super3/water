@@ -31,9 +31,38 @@ static void test_init_defaults(void) {
   water_init(&s);
   CHECK(s.local_total == 0);
   CHECK(s.goal_oz == DEFAULT_GOAL_OZ);
+  CHECK(s.drink_oz == GLASS_OZ);
   CHECK(s.next_seq == 0);
   CHECK(s.queue_len == 0);
   CHECK(s.inflight == false);
+}
+
+static void test_drink_size_cycle_and_enqueue(void) {
+  // Cycling walks the option list and wraps around.
+  CHECK(water_next_drink_size(8) == 12);
+  CHECK(water_next_drink_size(12) == 16);
+  CHECK(water_next_drink_size(16) == 24);
+  CHECK(water_next_drink_size(24) == 8);              // wraps
+  CHECK(water_next_drink_size(999) == WATER_DRINK_SIZES[0]);  // unknown snaps to first
+
+  // Enqueue logs the configured drink size, not a hardcoded glass.
+  WaterState s;
+  water_init(&s);
+  s.drink_oz = 16;
+  CHECK(water_enqueue_add(&s, 100) == true);
+  CHECK(s.local_total == 16);
+  CHECK(s.queue[0].amount == 16);
+
+  // A zero/garbage drink size falls back to GLASS_OZ rather than logging 0.
+  s.drink_oz = 0;
+  CHECK(water_enqueue_add(&s, 101) == true);
+  CHECK(s.queue[1].amount == GLASS_OZ);
+}
+
+static void test_goal_cycle(void) {
+  CHECK(water_next_goal(48) == 64);
+  CHECK(water_next_goal(128) == 48);                  // wraps
+  CHECK(water_next_goal(7) == WATER_GOALS[0]);        // unknown snaps to first
 }
 
 static void test_enqueue_add(void) {
@@ -180,6 +209,53 @@ static void test_apply_remote_goal_always_adopted(void) {
   CHECK(s.goal_oz == 96);  // goal updates even with a pending queue
 }
 
+static void test_change_goal_marks_dirty(void) {
+  WaterState s;
+  water_init(&s);  // goal 64, not dirty
+  CHECK(s.goal_dirty == false);
+
+  int g = water_change_goal(&s);
+  CHECK(g == water_next_goal(64));  // cycled to the next option
+  CHECK(s.goal_oz == g);
+  CHECK(s.goal_dirty == true);      // now awaiting phone confirmation
+}
+
+static void test_dirty_goal_ignores_stale_echo(void) {
+  WaterState s;
+  water_init(&s);          // goal 64
+  water_change_goal(&s);   // -> 80, dirty
+  int mine = s.goal_oz;
+
+  // The phone's pre-change echo (still 64) must NOT revert us while dirty.
+  water_apply_remote(&s, true, 64, false, 0);
+  CHECK(s.goal_oz == mine);
+  CHECK(s.goal_dirty == true);
+}
+
+static void test_dirty_goal_cleared_by_matching_echo(void) {
+  WaterState s;
+  water_init(&s);
+  int mine = water_change_goal(&s);  // dirty
+
+  // The phone adopted our change and echoes it back: confirms + clears dirty.
+  water_apply_remote(&s, true, mine, false, 0);
+  CHECK(s.goal_oz == mine);
+  CHECK(s.goal_dirty == false);
+
+  // Once confirmed, later phone goal changes are adopted again.
+  water_apply_remote(&s, true, 100, false, 0);
+  CHECK(s.goal_oz == 100);
+}
+
+static void test_confirm_goal_clears_dirty(void) {
+  WaterState s;
+  water_init(&s);
+  water_change_goal(&s);
+  CHECK(s.goal_dirty == true);
+  water_confirm_goal(&s);
+  CHECK(s.goal_dirty == false);
+}
+
 static void test_apply_remote_total_adopted_when_synced(void) {
   WaterState s;
   water_init(&s);
@@ -313,6 +389,8 @@ static void test_persist_blob_roundtrips(void) {
 
 int main(void) {
   RUN(test_init_defaults);
+  RUN(test_drink_size_cycle_and_enqueue);
+  RUN(test_goal_cycle);
   RUN(test_enqueue_add);
   RUN(test_enqueue_respects_cap);
   RUN(test_undo_pending);
@@ -322,6 +400,10 @@ int main(void) {
   RUN(test_ack_without_inflight_is_noop);
   RUN(test_clear_inflight_keeps_queue);
   RUN(test_apply_remote_goal_always_adopted);
+  RUN(test_change_goal_marks_dirty);
+  RUN(test_dirty_goal_ignores_stale_echo);
+  RUN(test_dirty_goal_cleared_by_matching_echo);
+  RUN(test_confirm_goal_clears_dirty);
   RUN(test_apply_remote_total_adopted_when_synced);
   RUN(test_apply_remote_total_ignored_with_pending_queue);
   RUN(test_apply_remote_total_ignored_while_inflight);

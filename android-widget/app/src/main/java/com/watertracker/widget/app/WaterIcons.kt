@@ -103,15 +103,3 @@ fun GearIcon(size: Dp = 22.dp, color: Color = WT.dim) {
     }
 }
 
-@Composable
-fun ChartIcon(size: Dp = 22.dp, color: Color = WT.faint) {
-    Canvas(Modifier.size(size)) {
-        val s = this.size.minDimension / VIEWPORT
-        scale(s, s, pivot = Offset.Zero) {
-            val r = CornerRadius(1.2f, 1.2f)
-            drawRoundRect(color, Offset(3f, 12f), Size(4f, 8f), r)
-            drawRoundRect(color, Offset(10f, 7f), Size(4f, 13f), r)
-            drawRoundRect(color, Offset(17f, 3f), Size(4f, 17f), r)
-        }
-    }
-}

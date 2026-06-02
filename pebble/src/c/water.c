@@ -11,6 +11,15 @@
 // while the phone is locked / out of range are never lost and the ring never
 // reverts — it just syncs when the phone becomes reachable again.
 //
+// UI follows the native three-button convention from the stock Pebble apps:
+//   - ActionBarLayer on the right edge maps icons to the buttons —
+//     UP = add a drink (+), SELECT = options (...), DOWN = undo (−).
+//   - The ring and readout center over the full height to the left of the
+//     action bar; the big total sits over a "/ <goal> oz" sub-label inside the
+//     progress ring, which turns green when the goal is reached.
+//   - A small sync dot in the top-left shows while ops are pending.
+// SELECT opens an options menu (drink size, daily goal, sync now).
+//
 // All of that queue/total/ring logic lives in water_core.{c,h} as pure,
 // host-testable functions over a WaterState. This file owns the side effects:
 // persistence, AppMessage, the retry timer, and the UI.
@@ -25,6 +34,8 @@
 #define PK_QUEUE          4  // blob: s_state.queue_len PendingAdd records
 #define PK_QUEUE_LEN      5
 #define PK_QUEUE_SCHEMA   6  // layout version of the PK_QUEUE blob (see QUEUE_SCHEMA)
+#define PK_DRINK          7  // configured per-tap drink size (oz)
+#define PK_GOAL_DIRTY     8  // 1 while a watch-side goal change awaits phone confirm
 
 // Bump whenever the on-disk PendingAdd layout changes (size or field order). An
 // install persisted under an older schema has its queue dropped on load rather
@@ -34,15 +45,26 @@
 
 static Window *s_window;
 static Layer *s_ring_layer;
-static TextLayer *s_amount_layer;
-static TextLayer *s_hint_layer;
-static TextLayer *s_sync_layer;
+static Layer *s_sync_layer;        // small dot shown while ops are pending
+static TextLayer *s_amount_layer;  // big total (number only)
+static TextLayer *s_sub_layer;     // "/ <goal> oz" under the total
+static ActionBarLayer *s_action_bar;
+static GBitmap *s_icon_plus, *s_icon_more, *s_icon_minus;
+
+// Options menu (pushed on SELECT).
+static Window *s_options_window;
+static MenuLayer *s_menu_layer;
+static char s_drink_sub[16];
+static char s_goal_sub[16];
 
 static WaterState s_state;
 
 static AppTimer *s_retry_timer;
-static char s_amount_buf[32];
-static char s_sync_buf[24];
+static char s_amount_buf[16];
+static char s_sub_buf[16];
+
+static void try_flush(void);
+static void send_request_sync(void);
 
 // ---------------------------------------------------------------------------
 // Persistence
@@ -60,6 +82,8 @@ static void load_state(void) {
   water_init(&s_state);
   s_state.local_total = persist_exists(PK_LOCAL_TOTAL) ? persist_read_int(PK_LOCAL_TOTAL) : 0;
   s_state.goal_oz = persist_exists(PK_GOAL) ? persist_read_int(PK_GOAL) : DEFAULT_GOAL_OZ;
+  s_state.goal_dirty = persist_exists(PK_GOAL_DIRTY) ? (persist_read_int(PK_GOAL_DIRTY) != 0) : false;
+  s_state.drink_oz = persist_exists(PK_DRINK) ? persist_read_int(PK_DRINK) : GLASS_OZ;
   // Seed the seq from the clock on first run so it keeps increasing across
   // reinstalls (the phone dedupes by a high-water mark).
   s_state.next_seq = persist_exists(PK_NEXT_SEQ) ? (uint32_t)persist_read_int(PK_NEXT_SEQ)
@@ -86,17 +110,18 @@ static void load_state(void) {
 // Rendering
 // ---------------------------------------------------------------------------
 
+static bool goal_reached(void) {
+  return s_state.goal_oz > 0 && s_state.local_total >= s_state.goal_oz;
+}
+
 static void redraw(void) {
-  snprintf(s_amount_buf, sizeof(s_amount_buf), "%d / %d oz", s_state.local_total, s_state.goal_oz);
-  text_layer_set_text(s_amount_layer, s_amount_buf);
+  snprintf(s_amount_buf, sizeof(s_amount_buf), "%d", s_state.local_total);
+  if (s_amount_layer) text_layer_set_text(s_amount_layer, s_amount_buf);
 
-  if (s_state.queue_len > 0) {
-    snprintf(s_sync_buf, sizeof(s_sync_buf), "syncing %d", s_state.queue_len);
-    text_layer_set_text(s_sync_layer, s_sync_buf);
-  } else {
-    text_layer_set_text(s_sync_layer, "");
-  }
+  snprintf(s_sub_buf, sizeof(s_sub_buf), "/ %d oz", s_state.goal_oz);
+  if (s_sub_layer) text_layer_set_text(s_sub_layer, s_sub_buf);
 
+  if (s_sync_layer) layer_mark_dirty(s_sync_layer);
   if (s_ring_layer) layer_mark_dirty(s_ring_layer);
 }
 
@@ -104,17 +129,28 @@ static void ring_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   int32_t thickness = 12;
 
-  // Centered square so the ring is a true circle (the screen is taller than wide).
+  // Centered square so the ring is a true circle in the content area.
   int16_t side = (bounds.size.w < bounds.size.h ? bounds.size.w : bounds.size.h) - 8;
   GRect square = GRect((bounds.size.w - side) / 2, (bounds.size.h - side) / 2, side, side);
 
   int32_t end_angle = water_ring_end_angle(&s_state, TRIG_MAX_ANGLE);
 
+  // Track.
   graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorDarkGray, GColorBlack));
   graphics_fill_radial(ctx, square, GOvalScaleModeFitCircle, thickness, 0, TRIG_MAX_ANGLE);
 
-  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorVividCerulean, GColorWhite));
+  // Progress arc — turns green once the goal is hit.
+  GColor fill = goal_reached() ? PBL_IF_COLOR_ELSE(GColorIslamicGreen, GColorWhite)
+                               : PBL_IF_COLOR_ELSE(GColorVividCerulean, GColorWhite);
+  graphics_context_set_fill_color(ctx, fill);
   graphics_fill_radial(ctx, square, GOvalScaleModeFitCircle, thickness, 0, end_angle);
+}
+
+static void sync_update_proc(Layer *layer, GContext *ctx) {
+  if (s_state.queue_len == 0 && !s_state.inflight) return;  // nothing pending
+  GRect b = layer_get_bounds(layer);
+  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorOrange, GColorBlack));
+  graphics_fill_circle(ctx, GPoint(b.size.w / 2, b.size.h / 2), 4);
 }
 
 // ---------------------------------------------------------------------------
@@ -156,6 +192,16 @@ static void send_request_sync(void) {
   app_message_outbox_send();
 }
 
+// Push the watch's (just-changed) daily goal to the phone. The phone adopts it
+// and echoes it back; water_apply_remote clears goal_dirty on the matching echo.
+static void send_goal(void) {
+  if (s_state.inflight) return;
+  DictionaryIterator *out;
+  if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
+  dict_write_int32(out, MESSAGE_KEY_GoalOz, (int32_t)s_state.goal_oz);
+  app_message_outbox_send();
+}
+
 static void send_remove_last(void) {
   if (s_state.inflight) return;
   DictionaryIterator *out;
@@ -184,6 +230,7 @@ static void outbox_failed(DictionaryIterator *iter, AppMessageResult reason, voi
   APP_LOG(APP_LOG_LEVEL_WARNING, "outbox failed (%d) — op requeued, %d pending",
           reason, s_state.queue_len);
   water_clear_inflight(&s_state);
+  redraw();  // sync dot stays lit while the op is still queued
 }
 
 // ---------------------------------------------------------------------------
@@ -195,14 +242,18 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   Tuple *today = dict_find(iter, MESSAGE_KEY_TodayOz);
 
   bool adopt_total = today && water_should_adopt_total(&s_state);
+  bool was_goal_dirty = s_state.goal_dirty;
   water_apply_remote(&s_state,
                      goal != NULL, goal ? goal->value->int32 : 0,
                      today != NULL, today ? today->value->int32 : 0);
 
   if (goal) persist_write_int(PK_GOAL, s_state.goal_oz);
+  // Persist the dirty flag whenever the phone's echo confirmed our goal change.
+  if (was_goal_dirty && !s_state.goal_dirty) persist_write_int(PK_GOAL_DIRTY, 0);
   if (adopt_total) persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
 
   redraw();
+  if (s_menu_layer) menu_layer_reload_data(s_menu_layer);  // goal may have changed
   try_flush();  // connection is alive — good time to drain the queue
 }
 
@@ -211,16 +262,96 @@ static void inbox_dropped(AppMessageResult reason, void *context) {
 }
 
 // ---------------------------------------------------------------------------
+// Options menu (pushed on SELECT)
+// ---------------------------------------------------------------------------
+
+#define MENU_ROW_DRINK 0
+#define MENU_ROW_GOAL  1
+#define MENU_ROW_SYNC  2
+#define MENU_ROWS      3
+
+static uint16_t menu_num_rows(MenuLayer *m, uint16_t section, void *ctx) {
+  return MENU_ROWS;
+}
+
+static void menu_draw_row(GContext *ctx, const Layer *cell, MenuIndex *idx, void *data) {
+  switch (idx->row) {
+    case MENU_ROW_DRINK:
+      snprintf(s_drink_sub, sizeof(s_drink_sub), "%d oz", s_state.drink_oz);
+      menu_cell_basic_draw(ctx, cell, "Drink size", s_drink_sub, NULL);
+      break;
+    case MENU_ROW_GOAL:
+      snprintf(s_goal_sub, sizeof(s_goal_sub), "%d oz", s_state.goal_oz);
+      menu_cell_basic_draw(ctx, cell, "Daily goal", s_goal_sub, NULL);
+      break;
+    case MENU_ROW_SYNC:
+      menu_cell_basic_draw(ctx, cell, "Sync now", NULL, NULL);
+      break;
+  }
+}
+
+static void menu_select(MenuLayer *m, MenuIndex *idx, void *data) {
+  switch (idx->row) {
+    case MENU_ROW_DRINK:
+      s_state.drink_oz = water_next_drink_size(s_state.drink_oz);
+      persist_write_int(PK_DRINK, s_state.drink_oz);
+      menu_layer_reload_data(m);
+      break;
+    case MENU_ROW_GOAL:
+      water_change_goal(&s_state);  // cycles the goal + marks it dirty
+      persist_write_int(PK_GOAL, s_state.goal_oz);
+      persist_write_int(PK_GOAL_DIRTY, 1);
+      menu_layer_reload_data(m);
+      redraw();      // goal drives the ring + sub-label on the main screen
+      send_goal();   // propagate to the phone (echo clears goal_dirty)
+      break;
+    case MENU_ROW_SYNC:
+      send_request_sync();
+      try_flush();
+      window_stack_pop(true);
+      break;
+  }
+}
+
+static void options_window_load(Window *window) {
+  Layer *root = window_get_root_layer(window);
+  GRect bounds = layer_get_bounds(root);
+
+  s_menu_layer = menu_layer_create(bounds);
+  menu_layer_set_callbacks(s_menu_layer, NULL, (MenuLayerCallbacks){
+    .get_num_rows = menu_num_rows,
+    .draw_row = menu_draw_row,
+    .select_click = menu_select,
+  });
+#if defined(PBL_COLOR)
+  menu_layer_set_highlight_colors(s_menu_layer, GColorVividCerulean, GColorWhite);
+#endif
+  menu_layer_set_click_config_onto_window(s_menu_layer, window);
+  layer_add_child(root, menu_layer_get_layer(s_menu_layer));
+}
+
+static void options_window_unload(Window *window) {
+  menu_layer_destroy(s_menu_layer);
+  s_menu_layer = NULL;
+}
+
+// ---------------------------------------------------------------------------
 // Buttons
 // ---------------------------------------------------------------------------
 
 static void up_click_handler(ClickRecognizerRef recognizer, void *context) {
+  bool was_under = !goal_reached();
   if (!water_enqueue_add(&s_state, (uint32_t)time(NULL))) return;  // queue full
   persist_write_int(PK_NEXT_SEQ, (int)s_state.next_seq);
   persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
   save_queue();
   redraw();
+  if (was_under && goal_reached()) vibes_short_pulse();  // celebrate hitting the goal
   try_flush();
+}
+
+static void select_click_handler(ClickRecognizerRef recognizer, void *context) {
+  window_stack_push(s_options_window, true);
 }
 
 static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
@@ -237,6 +368,7 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
 
 static void click_config_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_UP, up_click_handler);
+  window_single_click_subscribe(BUTTON_ID_SELECT, select_click_handler);
   window_single_click_subscribe(BUTTON_ID_DOWN, down_click_handler);
 }
 
@@ -246,6 +378,7 @@ static void click_config_provider(void *context) {
 
 static void retry_cb(void *data) {
   try_flush();
+  if (s_state.goal_dirty) send_goal();  // re-push an unconfirmed goal change
   s_retry_timer = app_timer_register(RETRY_MS, retry_cb, NULL);
 }
 
@@ -254,38 +387,60 @@ static void retry_cb(void *data) {
 // ---------------------------------------------------------------------------
 
 static void window_load(Window *window) {
+  window_set_background_color(window, GColorWhite);
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
 
-  s_ring_layer = layer_create(bounds);
+  // Content area = everything left of the action bar; the ring and readout
+  // center over the full window height (no clock/status bar takes any room).
+  int16_t content_w = bounds.size.w - ACTION_BAR_WIDTH;
+  int16_t cy = bounds.size.h / 2;
+
+  // Ring fills the content area.
+  s_ring_layer = layer_create(GRect(0, 0, content_w, bounds.size.h));
   layer_set_update_proc(s_ring_layer, ring_update_proc);
   layer_add_child(root, s_ring_layer);
 
-  s_amount_layer = text_layer_create(GRect(0, bounds.size.h / 2 - 22, bounds.size.w, 28));
+  // Big total (number only): its midpoint sits on the watch's vertical center,
+  // with the goal label below it.
+  s_amount_layer = text_layer_create(GRect(0, cy - 28, content_w, 44));
   text_layer_set_background_color(s_amount_layer, GColorClear);
+  text_layer_set_text_color(s_amount_layer, GColorBlack);
   text_layer_set_text_alignment(s_amount_layer, GTextAlignmentCenter);
-  text_layer_set_font(s_amount_layer, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD));
+  text_layer_set_font(s_amount_layer, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD));
   layer_add_child(root, text_layer_get_layer(s_amount_layer));
 
-  s_sync_layer = text_layer_create(GRect(0, bounds.size.h / 2 + 6, bounds.size.w, 16));
-  text_layer_set_background_color(s_sync_layer, GColorClear);
-  text_layer_set_text_alignment(s_sync_layer, GTextAlignmentCenter);
-  text_layer_set_font(s_sync_layer, fonts_get_system_font(FONT_KEY_GOTHIC_14));
-  layer_add_child(root, text_layer_get_layer(s_sync_layer));
+  // "/ <goal> oz" under the total.
+  s_sub_layer = text_layer_create(GRect(0, cy + 18, content_w, 22));
+  text_layer_set_background_color(s_sub_layer, GColorClear);
+  text_layer_set_text_color(s_sub_layer, GColorBlack);
+  text_layer_set_text_alignment(s_sub_layer, GTextAlignmentCenter);
+  text_layer_set_font(s_sub_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18));
+  layer_add_child(root, text_layer_get_layer(s_sub_layer));
 
-  s_hint_layer = text_layer_create(GRect(0, bounds.size.h / 2 + 24, bounds.size.w, 18));
-  text_layer_set_background_color(s_hint_layer, GColorClear);
-  text_layer_set_text_alignment(s_hint_layer, GTextAlignmentCenter);
-  text_layer_set_font(s_hint_layer, fonts_get_system_font(FONT_KEY_GOTHIC_14));
-  text_layer_set_text(s_hint_layer, "UP +8   DN undo");
-  layer_add_child(root, text_layer_get_layer(s_hint_layer));
+  // Sync dot in the top-left corner, shown while ops are pending.
+  s_sync_layer = layer_create(GRect(2, 2, 14, 14));
+  layer_set_update_proc(s_sync_layer, sync_update_proc);
+  layer_add_child(root, s_sync_layer);
+
+  // Action bar: UP = add, SELECT = options, DOWN = undo.
+  s_action_bar = action_bar_layer_create();
+  // Black control column: reserves blue exclusively for the progress ring
+  // (the data), and gives the white button icons maximum contrast.
+  action_bar_layer_set_background_color(s_action_bar, GColorBlack);
+  action_bar_layer_set_icon(s_action_bar, BUTTON_ID_UP, s_icon_plus);
+  action_bar_layer_set_icon(s_action_bar, BUTTON_ID_SELECT, s_icon_more);
+  action_bar_layer_set_icon(s_action_bar, BUTTON_ID_DOWN, s_icon_minus);
+  action_bar_layer_set_click_config_provider(s_action_bar, click_config_provider);
+  action_bar_layer_add_to_window(s_action_bar, window);
 
   redraw();
 }
 
 static void window_unload(Window *window) {
-  text_layer_destroy(s_hint_layer);
-  text_layer_destroy(s_sync_layer);
+  action_bar_layer_destroy(s_action_bar);
+  layer_destroy(s_sync_layer);
+  text_layer_destroy(s_sub_layer);
   text_layer_destroy(s_amount_layer);
   layer_destroy(s_ring_layer);
 }
@@ -297,14 +452,23 @@ static void window_unload(Window *window) {
 static void init(void) {
   load_state();
 
+  s_icon_plus = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_PLUS);
+  s_icon_more = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_MORE);
+  s_icon_minus = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_MINUS);
+
   app_message_register_inbox_received(inbox_received);
   app_message_register_inbox_dropped(inbox_dropped);
   app_message_register_outbox_sent(outbox_sent);
   app_message_register_outbox_failed(outbox_failed);
   app_message_open(app_message_inbox_size_maximum(), app_message_outbox_size_maximum());
 
+  s_options_window = window_create();
+  window_set_window_handlers(s_options_window, (WindowHandlers){
+    .load = options_window_load,
+    .unload = options_window_unload,
+  });
+
   s_window = window_create();
-  window_set_click_config_provider(s_window, click_config_provider);
   window_set_window_handlers(s_window, (WindowHandlers){
     .load = window_load,
     .unload = window_unload,
@@ -325,7 +489,11 @@ static void deinit(void) {
     app_timer_cancel(s_retry_timer);
     s_retry_timer = NULL;
   }
+  window_destroy(s_options_window);
   window_destroy(s_window);
+  gbitmap_destroy(s_icon_plus);
+  gbitmap_destroy(s_icon_more);
+  gbitmap_destroy(s_icon_minus);
 }
 
 int main(void) {
