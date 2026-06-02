@@ -383,16 +383,17 @@ static void window_load(Window *window) {
   layer_set_update_proc(s_ring_layer, ring_update_proc);
   layer_add_child(root, s_ring_layer);
 
-  // Big total (number only), centred on the ring.
-  s_amount_layer = text_layer_create(GRect(0, cy - 32, content_w, 38));
+  // Big total (number only): its midpoint sits on the watch's vertical center,
+  // with the goal label below it.
+  s_amount_layer = text_layer_create(GRect(0, cy - 28, content_w, 44));
   text_layer_set_background_color(s_amount_layer, GColorClear);
   text_layer_set_text_color(s_amount_layer, GColorBlack);
   text_layer_set_text_alignment(s_amount_layer, GTextAlignmentCenter);
-  text_layer_set_font(s_amount_layer, fonts_get_system_font(FONT_KEY_LECO_32_BOLD_NUMBERS));
+  text_layer_set_font(s_amount_layer, fonts_get_system_font(FONT_KEY_BITHAM_42_BOLD));
   layer_add_child(root, text_layer_get_layer(s_amount_layer));
 
   // "/ <goal> oz" under the total.
-  s_sub_layer = text_layer_create(GRect(0, cy + 8, content_w, 22));
+  s_sub_layer = text_layer_create(GRect(0, cy + 18, content_w, 22));
   text_layer_set_background_color(s_sub_layer, GColorClear);
   text_layer_set_text_color(s_sub_layer, GColorBlack);
   text_layer_set_text_alignment(s_sub_layer, GTextAlignmentCenter);
