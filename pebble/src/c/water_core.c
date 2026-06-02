@@ -179,6 +179,40 @@ int water_total_for_day(const WaterState *s, int32_t day) {
   return 0;
 }
 
+void water_history_merge(WaterState *s, int32_t day, int total) {
+  if (day <= 0 || total <= 0) return;  // nothing useful to merge
+
+  // Today lives in local_total, not the history ring.
+  if (s->today_day != 0 && day == s->today_day) {
+    if (total > s->local_total) s->local_total = total;
+    return;
+  }
+
+  // Existing archived day: keep the larger of the two totals.
+  for (int i = 0; i < s->history_len; i++) {
+    if (s->history[i].day == day) {
+      if (total > s->history[i].total) s->history[i].total = total;
+      return;
+    }
+  }
+
+  // A day we don't have yet. Insert it keeping history sorted newest-first, so
+  // the chart and streak walk read correctly. Drop the oldest if full.
+  int n = s->history_len;
+  int pos = n;                                   // default: append at the end
+  for (int i = 0; i < n; i++) {
+    if (day > s->history[i].day) { pos = i; break; }
+  }
+  if (n >= HISTORY_DAYS) {
+    if (pos >= HISTORY_DAYS) return;             // older than everything kept
+    n = HISTORY_DAYS - 1;                        // drop the oldest to make room
+  }
+  for (int i = n; i > pos; i--) s->history[i] = s->history[i - 1];
+  s->history[pos].day = day;
+  s->history[pos].total = total;
+  s->history_len = n + 1;
+}
+
 int water_streak(const WaterState *s) {
   if (s->today_day == 0) return 0;
   int goal = s->goal_oz > 0 ? s->goal_oz : DEFAULT_GOAL_OZ;

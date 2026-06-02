@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.glance.appwidget.updateAll
 import com.watertracker.widget.WaterTrackerWidget
+import com.watertracker.widget.app.Entry
 import com.watertracker.widget.app.WaterRepository
 import com.watertracker.widget.app.dayOf
 import com.watertracker.widget.app.entriesForDay
@@ -39,6 +40,7 @@ object PebbleProtocol {
     const val KEY_REMOVE_LAST: UInt = 10004u  // watch -> phone (delete most recent entry today)
     const val KEY_WATCH_SEQ: UInt = 10005u    // watch -> phone (op id, for de-dup)
     const val KEY_LOG_TS: UInt = 10006u       // watch -> phone (op timestamp, unix seconds)
+    const val KEY_HISTORY: UInt = 10007u      // phone <-> watch (per-day totals, for backfill)
 }
 
 /** Reads a dictionary number that arrives as either Int32 or UInt32. */
@@ -46,11 +48,64 @@ private fun PebbleDictionary.intValue(key: UInt): Long? =
     (this[key] as? PebbleDictionaryItem.Int32)?.value?.toLong()
         ?: (this[key] as? PebbleDictionaryItem.UInt32)?.value?.toLong()
 
+/** Epoch-day serial (days since 1970-01-01) — the same key the watch uses for a day. */
+internal fun serialDay(day: LocalDate): Long = day.toEpochDay()
+
+/** One day's total in the history wire format: oz logged on a serial day. */
+internal data class HistDay(val serial: Long, val total: Int)
+
+/**
+ * History wire format (shared with the watch): a packed little-endian array of
+ * records, each `int32 serial-day + uint16 total-oz` = [HIST_REC_LEN] bytes.
+ * Both sides send their full known history and merge by max per day, so whichever
+ * app is installed second backfills its history from the other.
+ */
+internal const val HIST_REC_LEN = 6
+
+internal fun encodeHistory(days: List<HistDay>): ByteArray {
+    val buf = ByteArray(days.size * HIST_REC_LEN)
+    days.forEachIndexed { i, d ->
+        val o = i * HIST_REC_LEN
+        val s = d.serial.toInt()
+        buf[o] = (s and 0xFF).toByte()
+        buf[o + 1] = ((s shr 8) and 0xFF).toByte()
+        buf[o + 2] = ((s shr 16) and 0xFF).toByte()
+        buf[o + 3] = ((s shr 24) and 0xFF).toByte()
+        val t = d.total.coerceIn(0, 0xFFFF)
+        buf[o + 4] = (t and 0xFF).toByte()
+        buf[o + 5] = ((t shr 8) and 0xFF).toByte()
+    }
+    return buf
+}
+
+internal fun decodeHistory(buf: ByteArray): List<HistDay> {
+    val out = ArrayList<HistDay>(buf.size / HIST_REC_LEN)
+    var o = 0
+    while (o + HIST_REC_LEN <= buf.size) {
+        val serial = (buf[o].toLong() and 0xFF) or
+            ((buf[o + 1].toLong() and 0xFF) shl 8) or
+            ((buf[o + 2].toLong() and 0xFF) shl 16) or
+            ((buf[o + 3].toLong() and 0xFF) shl 24)
+        val total = (buf[o + 4].toInt() and 0xFF) or ((buf[o + 5].toInt() and 0xFF) shl 8)
+        out.add(HistDay(serial, total))
+        o += HIST_REC_LEN
+    }
+    return out
+}
+
 /**
  * Push today's total + goal to the watch. Only lands while the watchapp is open
  * (PebbleKit 2 returns FailedDifferentAppOpen otherwise); the watch reconciles via
  * its RequestSync handshake / our onAppOpened push on next launch.
  */
+/** Per-day totals for the last [days] days (most recent first), skipping empty days. */
+internal fun historyFrom(entries: List<Entry>, days: Int = 30, today: LocalDate = LocalDate.now()): List<HistDay> =
+    (0 until days).mapNotNull { back ->
+        val d = today.minusDays(back.toLong())
+        val total = sumForDay(entries, d)
+        if (total > 0) HistDay(serialDay(d), total) else null
+    }
+
 suspend fun pushStateToPebble(context: Context) {
     val app = context.applicationContext
     val state = WaterRepository.snapshot(app)
@@ -58,6 +113,7 @@ suspend fun pushStateToPebble(context: Context) {
     val data: PebbleDictionary = mapOf(
         PebbleProtocol.KEY_TODAY_OZ to PebbleDictionaryItem.Int32(today),
         PebbleProtocol.KEY_GOAL_OZ to PebbleDictionaryItem.Int32(state.goal),
+        PebbleProtocol.KEY_HISTORY to PebbleDictionaryItem.Bytes(encodeHistory(historyFrom(state.entries))),
     )
     // Best-effort: if no Pebble app is installed / connected, sending is a no-op and
     // close() can throw "Service not registered" (the bind never happened). Never let
@@ -128,6 +184,32 @@ internal suspend fun applyWatchOp(
 }
 
 /**
+ * Backfill the phone from the watch's history blob. For each day the watch logged more than the
+ * phone has, add a single synthetic entry (at noon of that day) so the phone's total for that day
+ * becomes max(phone, watch). Merge is by-max, so it never double-counts on repeated syncs, and
+ * days the phone already meets/exceeds are left untouched. Returns whether anything was written.
+ *
+ * Pure persistence logic over [store], so it's unit-testable on the JVM with no emulator.
+ */
+internal suspend fun applyHistoryBackfill(store: DataStore<Preferences>, incoming: List<HistDay>): Boolean {
+    if (incoming.isEmpty()) return false
+    var changed = false
+    for (d in incoming) {
+        if (d.total <= 0) continue
+        val day = LocalDate.ofEpochDay(d.serial)
+        val have = sumForDay(WaterRepository.snapshot(store).entries, day)
+        val deficit = d.total - have
+        if (deficit > 0) {
+            // Noon of that day, so the entry lands squarely on the right calendar day.
+            val ts = day.atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            WaterRepository.addEntry(store, deficit, ts)
+            changed = true
+        }
+    }
+    return changed
+}
+
+/**
  * Receives AppMessages from the watch. The Core Devices app binds this service when
  * our watchapp is open (we are listed in the watchapp's package.json companionApp):
  *  - LogOz       -> write an entry through WaterRepository (app + widget update via the
@@ -143,16 +225,22 @@ class PebbleListenerService : BasePebbleListenerService() {
         watch: WatchIdentifier,
     ): ReceiveResult {
         val app = applicationContext
-        val changed = applyWatchOp(
-            store = WaterRepository.store(app),
+        val store = WaterRepository.store(app)
+        var changed = applyWatchOp(
+            store = store,
             seq = data.intValue(PebbleProtocol.KEY_WATCH_SEQ),
             logOz = data.intValue(PebbleProtocol.KEY_LOG_OZ)?.toInt(),
             logTsSec = data.intValue(PebbleProtocol.KEY_LOG_TS),
             removeLast = data.containsKey(PebbleProtocol.KEY_REMOVE_LAST),
             goalOz = data.intValue(PebbleProtocol.KEY_GOAL_OZ)?.toInt(),
         )
+        // Backfill any days the watch has but the phone is missing/short.
+        (data[PebbleProtocol.KEY_HISTORY] as? PebbleDictionaryItem.Bytes)?.let { hist ->
+            if (applyHistoryBackfill(store, decodeHistory(hist.value))) changed = true
+        }
         if (changed) WaterTrackerWidget().updateAll(app)
-        // RequestSync, a log, or a removal all get a fresh authoritative snapshot back.
+        // RequestSync, a log, or a removal all get a fresh authoritative snapshot back
+        // (pushStateToPebble includes our history, so the watch backfills in return).
         pushStateToPebble(app)
         return ReceiveResult.Ack
     }

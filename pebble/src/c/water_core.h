@@ -152,6 +152,12 @@ bool water_rollover(WaterState *s, int32_t today);
 // archived value, or 0 when the day is not recorded.
 int water_total_for_day(const WaterState *s, int32_t day);
 
+// Merge a (day, total) pair from the other device, keeping the larger total for
+// that day (so gaps fill and partial syncs heal without ever double-counting).
+// Today updates local_total; archived days update or insert into history
+// (kept sorted newest-first, oldest dropped when full). No-op for day/total <= 0.
+void water_history_merge(WaterState *s, int32_t day, int total);
+
 // Consecutive days, ending at today, whose total met the current goal. A
 // today that hasn't reached the goal yet does not break the streak: counting
 // resumes from yesterday so an in-progress day still shows the run so far.

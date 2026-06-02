@@ -185,6 +185,20 @@ static void test_ack_without_inflight_is_noop(void) {
   CHECK(s.queue_len == 1);
 }
 
+static void test_ack_with_unknown_seq_clears_flag(void) {
+  // inflight is set, but the seq isn't in the queue (e.g. it was already undone
+  // locally before the ACK arrived). The loop finds nothing; the flag still
+  // clears and the queue is left intact.
+  WaterState s;
+  water_init(&s);
+  water_enqueue_add(&s, 1000);   // seq 0
+  water_mark_inflight(&s, 999);  // a seq not present in the queue
+  water_ack_inflight(&s);
+  CHECK(s.inflight == false);
+  CHECK(s.queue_len == 1);       // nothing was removed
+  CHECK(s.queue[0].seq == 0);
+}
+
 static void test_clear_inflight_keeps_queue(void) {
   WaterState s;
   water_init(&s);
@@ -498,6 +512,83 @@ static void test_total_for_day(void) {
   CHECK(water_total_for_day(&s, 150) == 0);    // unrecorded
 }
 
+static void test_history_merge_inserts_missing_day(void) {
+  WaterState s;
+  water_init(&s);
+  s.today_day = 200;
+  s.local_total = 30;
+  water_history_push(&s, 199, 64);   // only yesterday archived
+
+  // A day the watch is missing (198) arrives from the phone.
+  water_history_merge(&s, 198, 50);
+  CHECK(s.history_len == 2);
+  CHECK(water_total_for_day(&s, 198) == 50);
+  // Inserted in newest-first order: 199 before 198.
+  CHECK(s.history[0].day == 199);
+  CHECK(s.history[1].day == 198);
+}
+
+static void test_history_merge_keeps_larger_total(void) {
+  WaterState s;
+  water_init(&s);
+  s.today_day = 200;
+  water_history_push(&s, 199, 40);
+
+  water_history_merge(&s, 199, 64);   // incoming larger -> adopt
+  CHECK(water_total_for_day(&s, 199) == 64);
+  water_history_merge(&s, 199, 20);   // incoming smaller -> keep ours
+  CHECK(water_total_for_day(&s, 199) == 64);
+  CHECK(s.history_len == 1);           // no duplicate row
+}
+
+static void test_history_merge_today_uses_max(void) {
+  WaterState s;
+  water_init(&s);
+  s.today_day = 200;
+  s.local_total = 30;
+
+  water_history_merge(&s, 200, 48);   // today, larger -> adopt
+  CHECK(s.local_total == 48);
+  CHECK(s.history_len == 0);           // today never enters the ring
+  water_history_merge(&s, 200, 10);   // smaller -> unchanged
+  CHECK(s.local_total == 48);
+}
+
+static void test_history_merge_ignores_nonpositive(void) {
+  WaterState s;
+  water_init(&s);
+  s.today_day = 200;
+  water_history_merge(&s, 0, 50);     // bad day
+  water_history_merge(&s, 198, 0);    // bad total
+  water_history_merge(&s, -5, 50);    // bad day
+  CHECK(s.history_len == 0);
+}
+
+static void test_history_merge_caps_at_history_days(void) {
+  WaterState s;
+  water_init(&s);
+  s.today_day = 1000;
+  // Fill the ring completely with days 999 down to 999-(HISTORY_DAYS-1).
+  for (int i = 0; i < HISTORY_DAYS; i++) {
+    water_history_merge(&s, 999 - i, 64);
+  }
+  CHECK(s.history_len == HISTORY_DAYS);
+
+  // A day older than everything kept is dropped (ring already full).
+  int32_t too_old = 999 - HISTORY_DAYS;
+  water_history_merge(&s, too_old, 64);
+  CHECK(s.history_len == HISTORY_DAYS);
+  CHECK(water_total_for_day(&s, too_old) == 0);
+
+  // A genuinely new, newer day evicts the oldest to make room.
+  int32_t oldest = 999 - (HISTORY_DAYS - 1);
+  water_history_merge(&s, 1001, 72);   // newer than all -> inserted at front
+  CHECK(s.history_len == HISTORY_DAYS);         // still capped
+  CHECK(water_total_for_day(&s, 1001) == 72);   // new day present
+  CHECK(water_total_for_day(&s, oldest) == 0);  // oldest evicted
+  CHECK(s.history[0].day == 1001);              // newest-first preserved
+}
+
 static void test_streak_counts_today_and_back(void) {
   WaterState s;
   water_init(&s);          // goal 64
@@ -572,6 +663,7 @@ int main(void) {
   RUN(test_ack_removes_inflight_op);
   RUN(test_ack_matches_by_seq_not_position);
   RUN(test_ack_without_inflight_is_noop);
+  RUN(test_ack_with_unknown_seq_clears_flag);
   RUN(test_clear_inflight_keeps_queue);
   RUN(test_apply_remote_goal_always_adopted);
   RUN(test_change_goal_marks_dirty);
@@ -598,6 +690,11 @@ int main(void) {
   RUN(test_rollover_advances_archives_and_resets);
   RUN(test_rollover_backwards_does_not_archive);
   RUN(test_history_push_caps_and_orders);
+  RUN(test_history_merge_inserts_missing_day);
+  RUN(test_history_merge_keeps_larger_total);
+  RUN(test_history_merge_today_uses_max);
+  RUN(test_history_merge_ignores_nonpositive);
+  RUN(test_history_merge_caps_at_history_days);
   RUN(test_total_for_day);
   RUN(test_streak_counts_today_and_back);
   RUN(test_streak_today_in_progress);
