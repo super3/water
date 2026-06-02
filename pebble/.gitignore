@@ -7,6 +7,8 @@ node_modules/
 test/run_tests
 test/run_tests.dSYM/
 test/cov
+test/cov.dSYM/
+test/*.dSYM/
 test/*.gcda
 test/*.gcno
 test/*.gcov
