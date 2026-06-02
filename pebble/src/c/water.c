@@ -36,6 +36,9 @@
 #define PK_QUEUE_SCHEMA   6  // layout version of the PK_QUEUE blob (see QUEUE_SCHEMA)
 #define PK_DRINK          7  // configured per-tap drink size (oz)
 #define PK_GOAL_DIRTY     8  // 1 while a watch-side goal change awaits phone confirm
+#define PK_TODAY_DAY      9  // serial day the persisted local_total belongs to
+#define PK_HISTORY        10 // blob: s_state.history_len DayRecord records
+#define PK_HISTORY_LEN    11
 
 // Bump whenever the on-disk PendingAdd layout changes (size or field order). An
 // install persisted under an older schema has its queue dropped on load rather
@@ -51,11 +54,14 @@ static TextLayer *s_sub_layer;     // "/ <goal> oz" under the total
 static ActionBarLayer *s_action_bar;
 static GBitmap *s_icon_plus, *s_icon_more, *s_icon_minus;
 
-// Options menu (pushed on SELECT).
+// Options menu (pushed on SELECT). A fixed chart banner sits at the top of the
+// window with the settings menu below it.
 static Window *s_options_window;
 static MenuLayer *s_menu_layer;
+static Layer *s_chart_layer;   // fixed 7-day chart + streak banner
 static char s_drink_sub[16];
 static char s_goal_sub[16];
+static char s_hist_streak_buf[24];
 
 static WaterState s_state;
 
@@ -65,6 +71,7 @@ static char s_sub_buf[16];
 
 static void try_flush(void);
 static void send_request_sync(void);
+static void redraw(void);
 
 // ---------------------------------------------------------------------------
 // Persistence
@@ -75,6 +82,13 @@ static void save_queue(void) {
   persist_write_int(PK_QUEUE_LEN, s_state.queue_len);
   if (s_state.queue_len > 0) {
     persist_write_data(PK_QUEUE, s_state.queue, s_state.queue_len * sizeof(PendingAdd));
+  }
+}
+
+static void save_history(void) {
+  persist_write_int(PK_HISTORY_LEN, s_state.history_len);
+  if (s_state.history_len > 0) {
+    persist_write_data(PK_HISTORY, s_state.history, s_state.history_len * sizeof(DayRecord));
   }
 }
 
@@ -103,6 +117,32 @@ static void load_state(void) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "queue schema %d != %d — dropping persisted queue",
             schema, QUEUE_SCHEMA);
     s_state.queue_len = 0;
+  }
+
+  s_state.today_day = persist_exists(PK_TODAY_DAY) ? persist_read_int(PK_TODAY_DAY) : 0;
+  s_state.history_len = persist_exists(PK_HISTORY_LEN) ? persist_read_int(PK_HISTORY_LEN) : 0;
+  water_clamp_history(&s_state);
+  if (s_state.history_len > 0) {
+    persist_read_data(PK_HISTORY, s_state.history, s_state.history_len * sizeof(DayRecord));
+  }
+}
+
+// Roll over to the current local day. On a new day this archives yesterday and
+// resets today to 0; on first run it just records today. Persists only when
+// something actually changed so the 10s timer isn't hammering flash.
+static void maybe_rollover(void) {
+  time_t now = time(NULL);
+  struct tm *lt = localtime(&now);
+  int32_t today = water_day_serial(lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday);
+
+  int32_t prev = s_state.today_day;
+  if (water_rollover(&s_state, today)) {
+    persist_write_int(PK_TODAY_DAY, (int)s_state.today_day);
+    persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
+    save_history();
+    redraw();
+  } else if (prev != s_state.today_day) {
+    persist_write_int(PK_TODAY_DAY, (int)s_state.today_day);  // first run / clock back
   }
 }
 
@@ -184,11 +224,17 @@ static void try_flush(void) {
   }
 }
 
+static int encode_history(uint8_t *buf, int cap);
+
 static void send_request_sync(void) {
   if (s_state.inflight) return;
   DictionaryIterator *out;
   if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
   dict_write_uint8(out, MESSAGE_KEY_RequestSync, 1);
+  // Piggyback our history so the phone backfills missing days on every sync.
+  uint8_t hbuf[(HISTORY_DAYS + 1) * 6];
+  int hlen = encode_history(hbuf, sizeof(hbuf));
+  if (hlen > 0) dict_write_data(out, MESSAGE_KEY_History, hbuf, hlen);
   app_message_outbox_send();
 }
 
@@ -199,6 +245,70 @@ static void send_goal(void) {
   DictionaryIterator *out;
   if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
   dict_write_int32(out, MESSAGE_KEY_GoalOz, (int32_t)s_state.goal_oz);
+  app_message_outbox_send();
+}
+
+// History wire format: a packed array of day records, little-endian, each
+//   int32 serial day + uint16 total oz   (HIST_REC_LEN bytes per day).
+// Both sides send their full known history; the receiver merges by max per day
+// (water_history_merge), so installing either app second backfills the other.
+#define HIST_REC_LEN 6
+#define HIST_MAX_DAYS (HISTORY_DAYS + 1)  // history ring + today
+
+static void put_le32(uint8_t *p, int32_t v) {
+  p[0] = (uint8_t)(v); p[1] = (uint8_t)(v >> 8);
+  p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+static int32_t get_le32(const uint8_t *p) {
+  return (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                   ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
+}
+static void put_le16(uint8_t *p, int v) {
+  int c = v < 0 ? 0 : (v > 0xFFFF ? 0xFFFF : v);  // clamp into the u16 field
+  p[0] = (uint8_t)(c); p[1] = (uint8_t)(c >> 8);
+}
+static int get_le16(const uint8_t *p) {
+  return (int)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+// Serialize today + the archived ring into `buf`. Returns the byte length.
+static int encode_history(uint8_t *buf, int cap) {
+  int n = 0;
+  if (s_state.today_day != 0 && (n + 1) * HIST_REC_LEN <= cap) {
+    put_le32(buf + n * HIST_REC_LEN, s_state.today_day);
+    put_le16(buf + n * HIST_REC_LEN + 4, s_state.local_total);
+    n++;
+  }
+  for (int i = 0; i < s_state.history_len && (n + 1) * HIST_REC_LEN <= cap; i++) {
+    put_le32(buf + n * HIST_REC_LEN, s_state.history[i].day);
+    put_le16(buf + n * HIST_REC_LEN + 4, s_state.history[i].total);
+    n++;
+  }
+  return n * HIST_REC_LEN;
+}
+
+// Merge an inbound history blob into our state, keeping the larger total per day.
+// Returns true if anything was applied (so the caller persists + redraws).
+static bool merge_history(const uint8_t *buf, int len) {
+  bool changed = false;
+  for (int off = 0; off + HIST_REC_LEN <= len; off += HIST_REC_LEN) {
+    int32_t day = get_le32(buf + off);
+    int total = get_le16(buf + off + 4);
+    int before = water_total_for_day(&s_state, day);
+    water_history_merge(&s_state, day, total);
+    if (water_total_for_day(&s_state, day) != before) changed = true;
+  }
+  return changed;
+}
+
+static void send_history(void) {
+  if (s_state.inflight) return;
+  uint8_t buf[HIST_MAX_DAYS * HIST_REC_LEN];
+  int len = encode_history(buf, sizeof(buf));
+  if (len == 0) return;
+  DictionaryIterator *out;
+  if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
+  dict_write_data(out, MESSAGE_KEY_History, buf, len);
   app_message_outbox_send();
 }
 
@@ -252,9 +362,22 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   if (was_goal_dirty && !s_state.goal_dirty) persist_write_int(PK_GOAL_DIRTY, 0);
   if (adopt_total) persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
 
+  // Backfill from the phone's history (and, if it changed anything, persist).
+  Tuple *hist = dict_find(iter, MESSAGE_KEY_History);
+  if (hist && hist->type == TUPLE_BYTE_ARRAY) {
+    if (merge_history(hist->value->data, hist->length)) {
+      persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
+      save_history();
+    }
+  }
+
   redraw();
+  if (s_chart_layer) layer_mark_dirty(s_chart_layer);    // streak/chart may have changed
   if (s_menu_layer) menu_layer_reload_data(s_menu_layer);  // goal may have changed
   try_flush();  // connection is alive — good time to drain the queue
+
+  // Reply with our history so the phone backfills days the watch has but it lacks.
+  if (hist) send_history();
 }
 
 static void inbox_dropped(AppMessageResult reason, void *context) {
@@ -262,30 +385,120 @@ static void inbox_dropped(AppMessageResult reason, void *context) {
 }
 
 // ---------------------------------------------------------------------------
-// Options menu (pushed on SELECT)
+// Options menu (pushed on SELECT). The 7-day chart + streak render in a fixed
+// banner pinned to the top of the window; the settings menu scrolls beneath it.
+// A fixed banner (rather than a MenuLayer header) keeps the chart always visible
+// — a header can't be scrolled back to once you move past the last row.
 // ---------------------------------------------------------------------------
 
-#define MENU_ROW_DRINK 0
-#define MENU_ROW_GOAL  1
-#define MENU_ROW_SYNC  2
-#define MENU_ROWS      3
+#define MENU_ROW_DRINK   0
+#define MENU_ROW_GOAL    1
+#define MENU_ROW_SYNC    2
+#define MENU_ROWS        3
+
+#define CHART_BANNER_H   96  // height of the fixed chart banner (full-size chart)
+#define CHART_PAD_BOTTOM  6  // breathing room under the weekday labels
+#define MENU_CELL_MIN    24  // floor so rows stay legible on the smallest screen
+
+// Row height is computed from the real screen at window-load so the banner + the
+// three rows fill the display exactly — on basalt (168px) and the taller emery
+// (228px) alike — leaving no dead space below the last row.
+static int16_t s_menu_cell_h = MENU_CELL_MIN;
 
 static uint16_t menu_num_rows(MenuLayer *m, uint16_t section, void *ctx) {
   return MENU_ROWS;
+}
+
+// Draw the 7-day history chart + streak into the fixed top banner.
+static void chart_update_proc(Layer *layer, GContext *ctx) {
+  GRect b = layer_get_bounds(layer);
+  int goal = s_state.goal_oz > 0 ? s_state.goal_oz : DEFAULT_GOAL_OZ;
+
+  int streak = water_streak(&s_state);
+  if (streak > 0) {
+    snprintf(s_hist_streak_buf, sizeof(s_hist_streak_buf), "%d day streak", streak);
+  } else {
+    snprintf(s_hist_streak_buf, sizeof(s_hist_streak_buf), "No streak yet");
+  }
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, s_hist_streak_buf, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+                     GRect(0, 0, b.size.w, 22), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+
+  const int n = 7;
+  const int margin = 10;
+  const int label_h = 14;
+  int chart_top = 22;
+  int chart_bottom = b.size.h - label_h - CHART_PAD_BOTTOM;
+  int chart_h = chart_bottom - chart_top;
+  if (chart_h < 10) chart_h = 10;
+
+  const int gap = 4;
+  int avail = b.size.w - 2 * margin;
+  int bar_w = (avail - gap * (n - 1)) / n;
+  if (bar_w < 4) bar_w = 4;
+  int total_bars_w = bar_w * n + gap * (n - 1);
+  int x0 = (b.size.w - total_bars_w) / 2;
+
+  static const char letters[7] = { 'S', 'M', 'T', 'W', 'T', 'F', 'S' };
+
+  for (int i = 0; i < n; i++) {
+    int32_t day = s_state.today_day - (n - 1 - i);  // oldest at left, today at right
+    int tot = water_total_for_day(&s_state, day);
+    int capped = tot > goal ? goal : (tot < 0 ? 0 : tot);
+    int bar_h = goal > 0 ? chart_h * capped / goal : 0;
+    int x = x0 + i * (bar_w + gap);
+
+    // Track outline so empty days are still visible on a white background.
+    graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite));
+    graphics_fill_rect(ctx, GRect(x, chart_top, bar_w, chart_h), 0, GCornerNone);
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_draw_rect(ctx, GRect(x, chart_top, bar_w, chart_h));
+
+    bool met = tot >= goal;
+    GColor fill = met ? PBL_IF_COLOR_ELSE(GColorIslamicGreen, GColorBlack)
+                      : PBL_IF_COLOR_ELSE(GColorVividCerulean, GColorBlack);
+    graphics_context_set_fill_color(ctx, fill);
+    graphics_fill_rect(ctx, GRect(x, chart_top + (chart_h - bar_h), bar_w, bar_h), 0, GCornerNone);
+
+    char lbl[2] = { letters[water_day_of_week(day)], '\0' };
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(ctx, lbl, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                       GRect(x - 4, chart_bottom + 1, bar_w + 8, label_h),
+                       GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  }
+}
+
+static int16_t menu_cell_height(MenuLayer *m, MenuIndex *idx, void *ctx) {
+  return s_menu_cell_h;
+}
+
+// Compact one-line row: label on the left, value (if any) right-aligned. Keeps
+// rows short enough that the banner + all three rows fit without scrolling.
+static void draw_compact_row(GContext *ctx, const Layer *cell, const char *label, const char *value) {
+  GRect b = layer_get_bounds(cell);
+  GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  int th = 20;                       // text box height for vertical centering
+  int y = (b.size.h - th) / 2 - 1;   // Gothic glyphs sit a touch low; nudge up
+  graphics_draw_text(ctx, label, font, GRect(8, y, b.size.w - 16, th),
+                     GTextOverflowModeFill, GTextAlignmentLeft, NULL);
+  if (value) {
+    graphics_draw_text(ctx, value, font, GRect(8, y, b.size.w - 16, th),
+                       GTextOverflowModeFill, GTextAlignmentRight, NULL);
+  }
 }
 
 static void menu_draw_row(GContext *ctx, const Layer *cell, MenuIndex *idx, void *data) {
   switch (idx->row) {
     case MENU_ROW_DRINK:
       snprintf(s_drink_sub, sizeof(s_drink_sub), "%d oz", s_state.drink_oz);
-      menu_cell_basic_draw(ctx, cell, "Drink size", s_drink_sub, NULL);
+      draw_compact_row(ctx, cell, "Drink size", s_drink_sub);
       break;
     case MENU_ROW_GOAL:
       snprintf(s_goal_sub, sizeof(s_goal_sub), "%d oz", s_state.goal_oz);
-      menu_cell_basic_draw(ctx, cell, "Daily goal", s_goal_sub, NULL);
+      draw_compact_row(ctx, cell, "Daily goal", s_goal_sub);
       break;
     case MENU_ROW_SYNC:
-      menu_cell_basic_draw(ctx, cell, "Sync now", NULL, NULL);
+      draw_compact_row(ctx, cell, "Sync now", NULL);
       break;
   }
 }
@@ -301,7 +514,8 @@ static void menu_select(MenuLayer *m, MenuIndex *idx, void *data) {
       water_change_goal(&s_state);  // cycles the goal + marks it dirty
       persist_write_int(PK_GOAL, s_state.goal_oz);
       persist_write_int(PK_GOAL_DIRTY, 1);
-      menu_layer_reload_data(m);
+      menu_layer_reload_data(m);                 // goal row refreshes
+      if (s_chart_layer) layer_mark_dirty(s_chart_layer);  // bars/streak track the new goal
       redraw();      // goal drives the ring + sub-label on the main screen
       send_goal();   // propagate to the phone (echo clears goal_dirty)
       break;
@@ -317,12 +531,29 @@ static void options_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
 
-  s_menu_layer = menu_layer_create(bounds);
+  // Fixed chart banner pinned to the top.
+  s_chart_layer = layer_create(GRect(0, 0, bounds.size.w, CHART_BANNER_H));
+  layer_set_update_proc(s_chart_layer, chart_update_proc);
+  layer_add_child(root, s_chart_layer);
+
+  // Size rows so the banner + all three fill the actual screen exactly — works
+  // on basalt (168px) and the taller emery (228px) without dead space or scroll.
+  int avail = bounds.size.h - CHART_BANNER_H;
+  s_menu_cell_h = avail / MENU_ROWS;
+  if (s_menu_cell_h < MENU_CELL_MIN) s_menu_cell_h = MENU_CELL_MIN;
+
+  // Settings menu fills the space below the banner.
+  GRect menu_frame = GRect(0, CHART_BANNER_H, bounds.size.w, bounds.size.h - CHART_BANNER_H);
+  s_menu_layer = menu_layer_create(menu_frame);
   menu_layer_set_callbacks(s_menu_layer, NULL, (MenuLayerCallbacks){
     .get_num_rows = menu_num_rows,
+    .get_cell_height = menu_cell_height,
     .draw_row = menu_draw_row,
     .select_click = menu_select,
   });
+  // Top-align the short row list: without this the menu reserves extra space so
+  // the last row could scroll to center, leaving dead padding under "Sync now".
+  menu_layer_set_center_focused(s_menu_layer, false);
 #if defined(PBL_COLOR)
   menu_layer_set_highlight_colors(s_menu_layer, GColorVividCerulean, GColorWhite);
 #endif
@@ -333,6 +564,8 @@ static void options_window_load(Window *window) {
 static void options_window_unload(Window *window) {
   menu_layer_destroy(s_menu_layer);
   s_menu_layer = NULL;
+  layer_destroy(s_chart_layer);
+  s_chart_layer = NULL;
 }
 
 // ---------------------------------------------------------------------------
@@ -360,8 +593,13 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
     persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
     save_queue();
     redraw();
-  } else {
-    // Nothing pending: ask the phone to delete its most recent entry (online).
+    return;
+  }
+  // Nothing pending: subtract locally (works standalone) and, if a phone is
+  // connected, mirror the removal so the two stay in agreement.
+  if (water_subtract(&s_state) > 0) {
+    persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
+    redraw();
     send_remove_last();
   }
 }
@@ -377,6 +615,7 @@ static void click_config_provider(void *context) {
 // ---------------------------------------------------------------------------
 
 static void retry_cb(void *data) {
+  maybe_rollover();  // catch a midnight crossing while the app is left open
   try_flush();
   if (s_state.goal_dirty) send_goal();  // re-push an unconfirmed goal change
   s_retry_timer = app_timer_register(RETRY_MS, retry_cb, NULL);
@@ -451,6 +690,7 @@ static void window_unload(Window *window) {
 
 static void init(void) {
   load_state();
+  maybe_rollover();  // reset/archive if the day changed since we last ran
 
   s_icon_plus = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_PLUS);
   s_icon_more = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_MORE);

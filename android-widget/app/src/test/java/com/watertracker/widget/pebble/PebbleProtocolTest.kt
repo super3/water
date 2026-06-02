@@ -27,6 +27,7 @@ class PebbleProtocolTest {
         assertEquals(10004u, PebbleProtocol.KEY_REMOVE_LAST)
         assertEquals(10005u, PebbleProtocol.KEY_WATCH_SEQ)
         assertEquals(10006u, PebbleProtocol.KEY_LOG_TS)
+        assertEquals(10007u, PebbleProtocol.KEY_HISTORY)
     }
 
     @Test
@@ -39,6 +40,7 @@ class PebbleProtocolTest {
             PebbleProtocol.KEY_REMOVE_LAST,
             PebbleProtocol.KEY_WATCH_SEQ,
             PebbleProtocol.KEY_LOG_TS,
+            PebbleProtocol.KEY_HISTORY,
         )
         assertEquals(keys.size, keys.toSet().size)
     }

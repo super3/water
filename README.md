@@ -44,9 +44,26 @@ those locally only when you need a coverage report.
 
 ### Pebble watchapp
 
-The watchapp's sync/queue/ring logic lives in a UI- and SDK-free core
-(`pebble/src/c/water_core.{c,h}`) so it can be unit-tested on the host with just
-a C compiler — no Pebble SDK, emulator, or watch needed:
+**TapSip** runs **standalone** — no phone required. It uses the native
+three-button layout (action bar on the right edge):
+
+- **UP** logs a drink, **DOWN** removes one (undoing an unsynced add first,
+  otherwise subtracting from today's total).
+- **SELECT** opens an options menu: **Drink size** (8/12/16/24 oz), **Daily
+  goal** (48/64/80/100/128 oz), **History** (a 7-day chart with the current
+  streak), and **Sync now**.
+- The ring turns green and buzzes when the goal is reached. At midnight the
+  watch archives the finished day and resets the ring on its own; the streak
+  counts consecutive days that met the goal.
+
+When the companion Android app *is* present it still works as before: the watch
+mirrors its log ops to the phone (offline-tolerant queue) and goal changes sync
+both ways. So the same build serves standalone Pebble users and people with the
+Android app.
+
+The watchapp's sync/queue/ring/history/streak logic lives in a UI- and SDK-free
+core (`pebble/src/c/water_core.{c,h}`) so it can be unit-tested on the host with
+just a C compiler — no Pebble SDK, emulator, or watch needed:
 
 ```bash
 cd pebble/test

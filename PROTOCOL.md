@@ -10,6 +10,14 @@ app does not implement that path).
 This file is the single source of truth for the contract — change it here first,
 then update both sides.
 
+> **The watch is standalone-first.** It owns its drink size, daily goal, the
+> midnight reset, a rolling 30-day history, and the streak entirely on-device,
+> and is fully usable with no phone. Everything below is an *optional mirror*:
+> when the companion Android app is present these messages keep the two in sync,
+> but none of it is required for the watch to work. Daily reset, history, and
+> streak are watch-only — they never touch the wire — so the message format is
+> unchanged.
+
 ## UUID
 
 ```
@@ -52,6 +60,7 @@ Both sides must use these exact numbers — they are NOT 0-based indices.
 | `RemoveLast`  | 10004  | uint8  | watch → phone  | Delete the most recent entry logged today (DOWN).  |
 | `WatchSeq`    | 10005  | int32  | watch → phone  | Unique, monotonic op id (de-dup key). Sent with `LogOz`/`RemoveLast`. |
 | `LogTs`       | 10006  | int32  | watch → phone  | The watch's clock (unix seconds). Sent with `LogOz` (when the op was logged) and `RemoveLast` (so the phone removes from the day the watch was showing, not whatever "today" is when it processes the message). |
+| `History`     | 10007  | bytes  | phone ↔ watch  | Packed per-day totals for backfill (see below). Each record is little-endian `int32 serial-day + uint16 total-oz` (6 bytes); the blob is an array of records. Sent by both sides on sync. |
 
 On the watch these are `MESSAGE_KEY_TodayOz`, etc. On Android they are the `UInt`
 constants in `PebbleProtocol` (`KEY_TODAY_OZ = 10000u`, …). Numbers received from the
@@ -84,8 +93,9 @@ logged at.
   reached the phone yet (this was the "ring reverts" bug). Once the queue drains,
   the next echo re-bases the total.
 - **DOWN** cancels the most recent *unsynced* op locally if one exists; otherwise
-  it sends `RemoveLast` (online only) — with the watch's `LogTs` — to delete the
-  phone's most recent entry on that day.
+  it subtracts one drink from today's total locally (so it works standalone) and,
+  when a phone is connected, also sends `RemoveLast` — with the watch's `LogTs` —
+  to delete the phone's most recent entry on that day, so the two stay in agreement.
 
 On the phone, `onMessageReceived`:
 1. Reads `WatchSeq`. If `seq <= lastWatchSeq` (a resent op after a lost ACK), it
@@ -100,8 +110,31 @@ across reinstalls and the phone's high-water mark stays valid.
 
 ### User logs water on the phone (app or home-screen widget)
 1. Android writes through `WaterRepository` (existing behavior, unchanged).
-2. `pushStateToPebble(...)` sends `TodayOz` + `GoalOz` to the watch — hooked into
-   the widget action and the app's `persist()` chokepoint.
+2. `pushStateToPebble(...)` sends `TodayOz` + `GoalOz` + `History` to the watch —
+   hooked into the widget action and the app's `persist()` chokepoint.
+
+### History backfill (both directions)
+The watch keeps a standalone 30-day history; the phone keeps its own from its
+entry log. Neither is required for the other to work, but when connected they
+fill in each other's gaps — so installing either app *second* recovers the
+history the first one already has.
+
+- **Serial day** = days since 1970-01-01 (epoch day). Both sides key days by this
+  so they compare without timezone ambiguity. The watch derives it with
+  `water_day_serial(y, m, d)` from localtime; Android uses `LocalDate.toEpochDay()`.
+- **Merge rule is max per day.** Each side sends its full known history (today
+  included); the receiver keeps `max(mine, theirs)` for each day. Max (not sum) is
+  idempotent, so repeated syncs never double-count, and a day that only partially
+  synced to one device gets topped up.
+- **Watch ← phone:** `water_history_merge` upserts each received day into the ring
+  (or `local_total` for today), keeping the larger total.
+- **Phone ← watch:** for each day the watch logged more than the phone has, the
+  phone adds a *single synthetic entry* (the deficit, at noon of that day) via
+  `WaterRepository.addEntry`, so its history/streak/charts reflect the watch's
+  days. Days the phone already meets or exceeds are left untouched.
+- Both `RequestSync` (watch → phone, on launch/menu) and `pushStateToPebble`
+  (phone → watch) carry `History`, and the watch replies with its own `History`
+  whenever it receives one — so a single exchange reconciles both directions.
 
 ### User changes the daily goal on the watch (options menu)
 The goal is bidirectional, but the phone re-pushes its own `GoalOz` after every

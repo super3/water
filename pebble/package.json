@@ -21,7 +21,8 @@
       "RequestSync",
       "RemoveLast",
       "WatchSeq",
-      "LogTs"
+      "LogTs",
+      "History"
     ],
     "companionApp": {
       "android": {

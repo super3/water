@@ -3,6 +3,7 @@ package com.watertracker.widget.pebble
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import com.watertracker.widget.app.Entry
 import com.watertracker.widget.app.WaterRepository
 import com.watertracker.widget.app.sumForDay
 import kotlinx.coroutines.CoroutineScope
@@ -162,4 +163,86 @@ class PebbleSyncTest {
         assertEquals(16, todaySum())
         assertEquals(96, WaterRepository.snapshot(store).goal)
     }
+
+    // ── History codec + backfill ──────────────────────────────────────────────
+
+    @Test
+    fun history_encodeDecode_roundTrips() {
+        val days = listOf(HistDay(20000L, 64), HistDay(19999L, 40), HistDay(19998L, 0))
+        val back = decodeHistory(encodeHistory(days))
+        assertEquals(days, back)
+    }
+
+    @Test
+    fun history_encode_clampsTotalToU16() {
+        // Totals above 65535 saturate rather than overflow the 2-byte field.
+        val back = decodeHistory(encodeHistory(listOf(HistDay(20000L, 70000))))
+        assertEquals(65535, back.first().total)
+    }
+
+    @Test
+    fun decodeHistory_ignoresTrailingPartialRecord() {
+        val good = encodeHistory(listOf(HistDay(20000L, 64)))
+        val withJunk = good + byteArrayOf(1, 2, 3) // 3 trailing bytes < one record
+        assertEquals(1, decodeHistory(withJunk).size)
+    }
+
+    @Test
+    fun historyFrom_skipsEmptyDaysAndUsesSerials() {
+        val today = LocalDate.of(2026, 5, 29)
+        val entries = listOf(
+            Entry(1, today.atTime(9, 0).toEpochMs(), 30),                 // today: 30
+            Entry(2, today.minusDays(2).atTime(9, 0).toEpochMs(), 64),    // 2 days ago: 64
+            // 1 day ago: nothing -> skipped
+        )
+        val h = historyFrom(entries, days = 7, today = today)
+        assertEquals(2, h.size)
+        assertEquals(serialDay(today), h.first().serial)
+        assertTrue(h.none { it.total == 0 })
+    }
+
+    @Test
+    fun backfill_addsSyntheticEntryForMissingDay() = runBlocking {
+        val day = LocalDate.now().minusDays(3)
+        val changed = applyHistoryBackfill(store, listOf(HistDay(serialDay(day), 50)))
+        assertTrue(changed)
+        assertEquals(50, sumForDay(WaterRepository.snapshot(store).entries, day))
+    }
+
+    @Test
+    fun backfill_topsUpToMaxWithoutDoubleCounting() = runBlocking {
+        val day = LocalDate.now().minusDays(1)
+        // Phone already has 30 on that day.
+        WaterRepository.addEntry(store, 30, day.atTime(9, 0).toEpochMs())
+        // Watch reports 64 -> phone should top up by the 34 deficit, reaching 64.
+        assertTrue(applyHistoryBackfill(store, listOf(HistDay(serialDay(day), 64))))
+        assertEquals(64, sumForDay(WaterRepository.snapshot(store).entries, day))
+        // A second identical sync is a no-op (max merge, never double-counts).
+        assertFalse(applyHistoryBackfill(store, listOf(HistDay(serialDay(day), 64))))
+        assertEquals(64, sumForDay(WaterRepository.snapshot(store).entries, day))
+    }
+
+    @Test
+    fun backfill_skipsDaysPhoneAlreadyMeetsOrExceeds() = runBlocking {
+        val day = LocalDate.now().minusDays(2)
+        WaterRepository.addEntry(store, 80, day.atTime(9, 0).toEpochMs())
+        // Watch only had 64 that day -> phone already exceeds it, nothing added.
+        assertFalse(applyHistoryBackfill(store, listOf(HistDay(serialDay(day), 64))))
+        assertEquals(80, sumForDay(WaterRepository.snapshot(store).entries, day))
+    }
+
+    @Test
+    fun backfill_emptyList_isNoOp() = runBlocking {
+        assertFalse(applyHistoryBackfill(store, emptyList()))
+    }
+
+    @Test
+    fun historyFrom_defaultArgs_includesTodaysEntry() {
+        // Exercises the default days/today parameters: today's logged total appears.
+        val h = historyFrom(listOf(Entry(1, System.currentTimeMillis(), 24)))
+        assertEquals(24, h.first { it.serial == serialDay(LocalDate.now()) }.total)
+    }
+
+    private fun java.time.LocalDateTime.toEpochMs(): Long =
+        this.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
 }
