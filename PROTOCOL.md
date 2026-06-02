@@ -46,7 +46,7 @@ Both sides must use these exact numbers — they are NOT 0-based indices.
 | Key           | Number | Type   | Direction      | Meaning                                            |
 | ------------- | ------ | ------ | -------------- | -------------------------------------------------- |
 | `TodayOz`     | 10000  | int32  | phone → watch  | Today's total intake, in oz.                       |
-| `GoalOz`      | 10001  | int32  | phone → watch  | Daily goal, in oz.                                 |
+| `GoalOz`      | 10001  | int32  | phone ↔ watch  | Daily goal, in oz. Either side can change it; the other adopts it. |
 | `LogOz`       | 10002  | int32  | watch → phone  | Log a glass: add this many oz (UP = +8).           |
 | `RequestSync` | 10003  | uint8  | watch → phone  | "Send me the current totals." Value is always `1`. |
 | `RemoveLast`  | 10004  | uint8  | watch → phone  | Delete the most recent entry logged today (DOWN).  |
@@ -102,6 +102,20 @@ across reinstalls and the phone's high-water mark stays valid.
 1. Android writes through `WaterRepository` (existing behavior, unchanged).
 2. `pushStateToPebble(...)` sends `TodayOz` + `GoalOz` to the watch — hooked into
    the widget action and the app's `persist()` chokepoint.
+
+### User changes the daily goal on the watch (options menu)
+The goal is bidirectional, but the phone re-pushes its own `GoalOz` after every
+message, so a watch change needs a guard against the phone's stale echo:
+1. The watch cycles `goal_oz`, sets a `goal_dirty` flag (persisted), redraws, and
+   sends `GoalOz` to the phone. The dirty flag is re-sent on the ~10s timer until
+   confirmed, so an offline change still propagates once the phone is reachable.
+2. The phone applies the goal (`WaterRepository.setGoal`) — independent of the
+   `WatchSeq` de-dup gate, since the goal carries no seq and is idempotent —
+   refreshes the widget, and echoes `TodayOz` + `GoalOz` back.
+3. The watch adopts an incoming `GoalOz` **unless `goal_dirty`** is set. While
+   dirty, it ignores echoes that don't match its value (stale) and clears the
+   flag when the echo matches (the change has round-tripped). This mirrors the
+   `TodayOz` "ignore while pending" rule.
 
 ## Delivery notes / caveats
 

@@ -67,13 +67,30 @@ bool water_should_adopt_total(const WaterState *s) {
 void water_apply_remote(WaterState *s, bool has_goal, int goal,
                         bool has_today, int today) {
   if (has_goal) {
-    s->goal_oz = goal;
+    if (s->goal_dirty) {
+      // The watch changed the goal and is waiting for the phone to confirm.
+      // If the phone echoes our value, the change has round-tripped — clear the
+      // flag. Otherwise this is a stale echo; ignore it so it doesn't revert us.
+      if (goal == s->goal_oz) s->goal_dirty = false;
+    } else {
+      s->goal_oz = goal;
+    }
   }
   // Only adopt the phone's total when fully synced; otherwise an echo would
   // clobber optimistic logs that haven't reached the phone yet.
   if (has_today && water_should_adopt_total(s)) {
     s->local_total = today;
   }
+}
+
+int water_change_goal(WaterState *s) {
+  s->goal_oz = water_next_goal(s->goal_oz);
+  s->goal_dirty = true;
+  return s->goal_oz;
+}
+
+void water_confirm_goal(WaterState *s) {
+  s->goal_dirty = false;
 }
 
 int32_t water_ring_end_angle(const WaterState *s, int32_t trig_max_angle) {

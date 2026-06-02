@@ -35,6 +35,7 @@
 #define PK_QUEUE_LEN      5
 #define PK_QUEUE_SCHEMA   6  // layout version of the PK_QUEUE blob (see QUEUE_SCHEMA)
 #define PK_DRINK          7  // configured per-tap drink size (oz)
+#define PK_GOAL_DIRTY     8  // 1 while a watch-side goal change awaits phone confirm
 
 // Bump whenever the on-disk PendingAdd layout changes (size or field order). An
 // install persisted under an older schema has its queue dropped on load rather
@@ -81,6 +82,7 @@ static void load_state(void) {
   water_init(&s_state);
   s_state.local_total = persist_exists(PK_LOCAL_TOTAL) ? persist_read_int(PK_LOCAL_TOTAL) : 0;
   s_state.goal_oz = persist_exists(PK_GOAL) ? persist_read_int(PK_GOAL) : DEFAULT_GOAL_OZ;
+  s_state.goal_dirty = persist_exists(PK_GOAL_DIRTY) ? (persist_read_int(PK_GOAL_DIRTY) != 0) : false;
   s_state.drink_oz = persist_exists(PK_DRINK) ? persist_read_int(PK_DRINK) : GLASS_OZ;
   // Seed the seq from the clock on first run so it keeps increasing across
   // reinstalls (the phone dedupes by a high-water mark).
@@ -190,6 +192,16 @@ static void send_request_sync(void) {
   app_message_outbox_send();
 }
 
+// Push the watch's (just-changed) daily goal to the phone. The phone adopts it
+// and echoes it back; water_apply_remote clears goal_dirty on the matching echo.
+static void send_goal(void) {
+  if (s_state.inflight) return;
+  DictionaryIterator *out;
+  if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
+  dict_write_int32(out, MESSAGE_KEY_GoalOz, (int32_t)s_state.goal_oz);
+  app_message_outbox_send();
+}
+
 static void send_remove_last(void) {
   if (s_state.inflight) return;
   DictionaryIterator *out;
@@ -230,11 +242,14 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   Tuple *today = dict_find(iter, MESSAGE_KEY_TodayOz);
 
   bool adopt_total = today && water_should_adopt_total(&s_state);
+  bool was_goal_dirty = s_state.goal_dirty;
   water_apply_remote(&s_state,
                      goal != NULL, goal ? goal->value->int32 : 0,
                      today != NULL, today ? today->value->int32 : 0);
 
   if (goal) persist_write_int(PK_GOAL, s_state.goal_oz);
+  // Persist the dirty flag whenever the phone's echo confirmed our goal change.
+  if (was_goal_dirty && !s_state.goal_dirty) persist_write_int(PK_GOAL_DIRTY, 0);
   if (adopt_total) persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
 
   redraw();
@@ -283,10 +298,12 @@ static void menu_select(MenuLayer *m, MenuIndex *idx, void *data) {
       menu_layer_reload_data(m);
       break;
     case MENU_ROW_GOAL:
-      s_state.goal_oz = water_next_goal(s_state.goal_oz);
+      water_change_goal(&s_state);  // cycles the goal + marks it dirty
       persist_write_int(PK_GOAL, s_state.goal_oz);
+      persist_write_int(PK_GOAL_DIRTY, 1);
       menu_layer_reload_data(m);
-      redraw();  // goal drives the ring + sub-label on the main screen
+      redraw();      // goal drives the ring + sub-label on the main screen
+      send_goal();   // propagate to the phone (echo clears goal_dirty)
       break;
     case MENU_ROW_SYNC:
       send_request_sync();
@@ -361,6 +378,7 @@ static void click_config_provider(void *context) {
 
 static void retry_cb(void *data) {
   try_flush();
+  if (s_state.goal_dirty) send_goal();  // re-push an unconfirmed goal change
   s_retry_timer = app_timer_register(RETRY_MS, retry_cb, NULL);
 }
 

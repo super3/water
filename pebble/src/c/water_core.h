@@ -44,6 +44,7 @@ typedef struct {
   int queue_len;
   bool inflight;              // a queue op is currently awaiting ACK
   uint32_t inflight_seq;
+  bool goal_dirty;           // a watch-side goal change not yet confirmed by the phone
 } WaterState;
 
 // Reset to an empty state with the default goal.
@@ -72,11 +73,21 @@ void water_ack_inflight(WaterState *s);
 // The in-flight send failed: clear the flag, leaving the op queued for retry.
 void water_clear_inflight(WaterState *s);
 
-// Apply an inbound update from the phone. The goal is always adopted when
-// present; the total is adopted only when fully synced (empty queue and no
-// in-flight op), so an echo can never clobber optimistic logs.
+// Apply an inbound update from the phone. The goal is adopted unless the watch
+// has an unsynced goal change of its own (goal_dirty) — that would clobber a
+// just-made change with the phone's stale echo. The total is adopted only when
+// fully synced (empty queue and no in-flight op), so an echo can never clobber
+// optimistic logs.
 void water_apply_remote(WaterState *s, bool has_goal, int goal,
                         bool has_today, int today);
+
+// Cycle the daily goal to the next option and mark it dirty (a watch-originated
+// change the phone hasn't confirmed yet). Returns the new goal.
+int water_change_goal(WaterState *s);
+
+// The watch's dirty goal was confirmed by the phone (it echoed back a matching
+// goal): clear the dirty flag so future echoes are adopted again.
+void water_confirm_goal(WaterState *s);
 
 // True when applying a remote `today` would actually change the local total
 // (i.e. the state is fully synced). Lets the caller decide whether to persist.

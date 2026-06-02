@@ -33,7 +33,7 @@ object PebbleProtocol {
     val APP_UUID: UUID = UUID.fromString("6b329be5-682a-4283-892b-d596790bdfb1")
 
     const val KEY_TODAY_OZ: UInt = 10000u     // phone -> watch
-    const val KEY_GOAL_OZ: UInt = 10001u      // phone -> watch
+    const val KEY_GOAL_OZ: UInt = 10001u      // phone <-> watch (either side can change the goal)
     const val KEY_LOG_OZ: UInt = 10002u       // watch -> phone
     const val KEY_REQUEST_SYNC: UInt = 10003u // watch -> phone
     const val KEY_REMOVE_LAST: UInt = 10004u  // watch -> phone (delete most recent entry today)
@@ -87,6 +87,9 @@ suspend fun pushStateToPebble(context: Context) {
  *  - [removeLast] deletes the most recent entry logged on the day [logTsSec] falls on (the day the
  *    watch was showing), falling back to today when absent. Using the watch's clock keeps the
  *    removal on the intended day even if the phone processes it after a midnight rollover.
+ *  - [goalOz] adopts a watch-originated daily-goal change. It is NOT seq-gated (the goal carries
+ *    no seq and is idempotent — applying the same value twice is harmless), and a redundant set
+ *    to the current goal reports no change.
  */
 internal suspend fun applyWatchOp(
     store: DataStore<Preferences>,
@@ -94,10 +97,19 @@ internal suspend fun applyWatchOp(
     logOz: Int?,
     logTsSec: Long?,
     removeLast: Boolean,
+    goalOz: Int? = null,
 ): Boolean {
-    if (seq != null && seq <= WaterRepository.lastWatchSeq(store)) return false
-
     var changed = false
+
+    // The goal is not part of the seq-gated op stream — apply it independently of the de-dup
+    // check so a goal-only message (no log) is never dropped as a "resent" op.
+    if (goalOz != null && goalOz > 0 && goalOz != WaterRepository.snapshot(store).goal) {
+        WaterRepository.setGoal(store, goalOz)
+        changed = true
+    }
+
+    if (seq != null && seq <= WaterRepository.lastWatchSeq(store)) return changed
+
     if (logOz != null) {
         val ts = logTsSec?.times(1000L) ?: System.currentTimeMillis()
         WaterRepository.addEntry(store, logOz, ts)
@@ -137,6 +149,7 @@ class PebbleListenerService : BasePebbleListenerService() {
             logOz = data.intValue(PebbleProtocol.KEY_LOG_OZ)?.toInt(),
             logTsSec = data.intValue(PebbleProtocol.KEY_LOG_TS),
             removeLast = data.containsKey(PebbleProtocol.KEY_REMOVE_LAST),
+            goalOz = data.intValue(PebbleProtocol.KEY_GOAL_OZ)?.toInt(),
         )
         if (changed) WaterTrackerWidget().updateAll(app)
         // RequestSync, a log, or a removal all get a fresh authoritative snapshot back.

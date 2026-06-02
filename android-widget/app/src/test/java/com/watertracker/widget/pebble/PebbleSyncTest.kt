@@ -121,4 +121,45 @@ class PebbleSyncTest {
         applyWatchOp(store, seq = null, logOz = 8, logTsSec = null, removeLast = false)
         assertEquals(0L, WaterRepository.lastWatchSeq(store))
     }
+
+    @Test
+    fun goalChange_isApplied() = runBlocking {
+        val changed = applyWatchOp(store, seq = null, logOz = null, logTsSec = null, removeLast = false, goalOz = 80)
+        assertTrue(changed)
+        assertEquals(80, WaterRepository.snapshot(store).goal)
+    }
+
+    @Test
+    fun goalChange_sameValue_reportsNoChange() = runBlocking {
+        WaterRepository.setGoal(store, 80)
+        val changed = applyWatchOp(store, seq = null, logOz = null, logTsSec = null, removeLast = false, goalOz = 80)
+        assertFalse(changed)
+        assertEquals(80, WaterRepository.snapshot(store).goal)
+    }
+
+    @Test
+    fun goalChange_isNotSeqGated() = runBlocking {
+        // Advance the high-water mark, then send a goal carrying an already-seen seq (as it would
+        // ride along with a resent log). The goal must still apply — it's idempotent, not seq-gated.
+        applyWatchOp(store, seq = 5L, logOz = 8, logTsSec = null, removeLast = false)
+        val changed = applyWatchOp(store, seq = 5L, logOz = null, logTsSec = null, removeLast = false, goalOz = 100)
+        assertTrue(changed)
+        assertEquals(100, WaterRepository.snapshot(store).goal)
+    }
+
+    @Test
+    fun goalChange_ignoresNonPositive() = runBlocking {
+        val before = WaterRepository.snapshot(store).goal
+        val changed = applyWatchOp(store, seq = null, logOz = null, logTsSec = null, removeLast = false, goalOz = 0)
+        assertFalse(changed)
+        assertEquals(before, WaterRepository.snapshot(store).goal)
+    }
+
+    @Test
+    fun goalAndLog_inOneMessage_bothApply() = runBlocking {
+        val changed = applyWatchOp(store, seq = 1L, logOz = 16, logTsSec = null, removeLast = false, goalOz = 96)
+        assertTrue(changed)
+        assertEquals(16, todaySum())
+        assertEquals(96, WaterRepository.snapshot(store).goal)
+    }
 }
