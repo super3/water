@@ -378,6 +378,180 @@ static void test_persist_blob_roundtrips(void) {
   }
 }
 
+// ---- Calendar / history / streak / standalone subtract --------------------
+
+static void test_init_history_empty(void) {
+  WaterState s;
+  water_init(&s);
+  CHECK(s.today_day == 0);
+  CHECK(s.history_len == 0);
+}
+
+static void test_subtract_floor(void) {
+  WaterState s;
+  water_init(&s);
+  s.drink_oz = 8;
+  s.local_total = 20;
+
+  CHECK(water_subtract(&s) == 8);
+  CHECK(s.local_total == 12);
+  CHECK(water_subtract(&s) == 8);
+  CHECK(s.local_total == 4);
+  // Never goes negative: the last subtract only removes what's left.
+  CHECK(water_subtract(&s) == 4);
+  CHECK(s.local_total == 0);
+  CHECK(water_subtract(&s) == 0);
+  CHECK(s.local_total == 0);
+}
+
+static void test_subtract_uses_drink_size(void) {
+  WaterState s;
+  water_init(&s);
+  s.drink_oz = 16;
+  s.local_total = 40;
+  CHECK(water_subtract(&s) == 16);
+  CHECK(s.local_total == 24);
+}
+
+static void test_day_serial_known_and_contiguous(void) {
+  CHECK(water_day_serial(1970, 1, 1) == 0);
+  CHECK(water_day_serial(1970, 1, 2) == 1);
+  CHECK(water_day_serial(2000, 1, 1) == 10957);
+  // Contiguous across a month, a leap day, and a year boundary.
+  CHECK(water_day_serial(2026, 6, 1) - water_day_serial(2026, 5, 31) == 1);
+  CHECK(water_day_serial(2024, 3, 1) - water_day_serial(2024, 2, 29) == 1);
+  CHECK(water_day_serial(2021, 1, 1) - water_day_serial(2020, 12, 31) == 1);
+}
+
+static void test_day_of_week(void) {
+  CHECK(water_day_of_week(0) == 4);              // 1970-01-01 was a Thursday
+  CHECK(water_day_of_week(10957) == 6);          // 2000-01-01 was a Saturday
+  CHECK(water_day_of_week(water_day_serial(2026, 5, 31)) == 0);  // a Sunday
+}
+
+static void test_rollover_first_run(void) {
+  WaterState s;
+  water_init(&s);
+  CHECK(water_rollover(&s, 100) == false);  // nothing to archive on first run
+  CHECK(s.today_day == 100);
+  CHECK(s.history_len == 0);
+  CHECK(s.local_total == 0);
+}
+
+static void test_rollover_same_day_noop(void) {
+  WaterState s;
+  water_init(&s);
+  water_rollover(&s, 100);
+  s.local_total = 40;
+  CHECK(water_rollover(&s, 100) == false);
+  CHECK(s.local_total == 40);     // untouched
+  CHECK(s.history_len == 0);
+}
+
+static void test_rollover_advances_archives_and_resets(void) {
+  WaterState s;
+  water_init(&s);
+  water_rollover(&s, 100);
+  s.local_total = 48;
+
+  CHECK(water_rollover(&s, 101) == true);
+  CHECK(s.today_day == 101);
+  CHECK(s.local_total == 0);                 // fresh day
+  CHECK(s.history_len == 1);
+  CHECK(s.history[0].day == 100);
+  CHECK(s.history[0].total == 48);           // yesterday archived
+}
+
+static void test_rollover_backwards_does_not_archive(void) {
+  WaterState s;
+  water_init(&s);
+  water_rollover(&s, 100);
+  s.local_total = 24;
+  CHECK(water_rollover(&s, 95) == false);    // clock moved back
+  CHECK(s.today_day == 95);
+  CHECK(s.local_total == 24);                // kept, not reset
+  CHECK(s.history_len == 0);                 // nothing archived
+}
+
+static void test_history_push_caps_and_orders(void) {
+  WaterState s;
+  water_init(&s);
+  for (int i = 0; i < HISTORY_DAYS + 5; i++) {
+    water_history_push(&s, 1000 + i, i);
+  }
+  CHECK(s.history_len == HISTORY_DAYS);
+  CHECK(s.history[0].day == 1000 + HISTORY_DAYS + 4);  // newest at front
+  CHECK(s.history[HISTORY_DAYS - 1].day == 1000 + 5);  // oldest survivor
+}
+
+static void test_total_for_day(void) {
+  WaterState s;
+  water_init(&s);
+  s.today_day = 200;
+  s.local_total = 30;
+  water_history_push(&s, 198, 50);
+  water_history_push(&s, 199, 64);
+
+  CHECK(water_total_for_day(&s, 200) == 30);   // today
+  CHECK(water_total_for_day(&s, 199) == 64);   // archived
+  CHECK(water_total_for_day(&s, 198) == 50);
+  CHECK(water_total_for_day(&s, 150) == 0);    // unrecorded
+}
+
+static void test_streak_counts_today_and_back(void) {
+  WaterState s;
+  water_init(&s);          // goal 64
+  s.today_day = 300;
+  s.local_total = 64;      // today met
+  // Push oldest-first so the ring holds 297..299 in chronological order.
+  water_history_push(&s, 297, 64);
+  water_history_push(&s, 298, 80);
+  water_history_push(&s, 299, 64);
+  CHECK(water_streak(&s) == 4);      // 297,298,299,300 all met
+}
+
+static void test_streak_today_in_progress(void) {
+  WaterState s;
+  water_init(&s);
+  s.today_day = 300;
+  s.local_total = 10;      // today not yet met -> still counts back from yesterday
+  water_history_push(&s, 298, 64);
+  water_history_push(&s, 299, 64);
+  CHECK(water_streak(&s) == 2);      // 298,299; today pending, not broken
+}
+
+static void test_streak_breaks_on_gap_or_miss(void) {
+  WaterState s;
+  water_init(&s);
+  s.today_day = 300;
+  s.local_total = 64;      // today met
+  water_history_push(&s, 299, 10);   // yesterday missed
+  CHECK(water_streak(&s) == 1);      // only today
+
+  water_init(&s);
+  s.today_day = 300;
+  s.local_total = 64;
+  water_history_push(&s, 297, 64);   // 298 missing entirely (gap)
+  water_history_push(&s, 299, 64);
+  CHECK(water_streak(&s) == 2);      // 299,300; gap at 298 stops it
+}
+
+static void test_clamp_history(void) {
+  WaterState s;
+  water_init(&s);
+  s.history_len = HISTORY_DAYS + 9;
+  water_clamp_history(&s);
+  CHECK(s.history_len == HISTORY_DAYS);
+  s.history_len = -2;
+  water_clamp_history(&s);
+  CHECK(s.history_len == 0);
+}
+
+static void test_dayrecord_fits_persist_limit(void) {
+  CHECK(sizeof(DayRecord) == 8);
+  CHECK(HISTORY_DAYS * sizeof(DayRecord) <= 256);
+}
+
 // ---------------------------------------------------------------------------
 
 #define RUN(fn)                          \
@@ -413,6 +587,23 @@ int main(void) {
   RUN(test_take_seq_advances);
   RUN(test_queue_fits_persist_limit);
   RUN(test_persist_blob_roundtrips);
+
+  RUN(test_init_history_empty);
+  RUN(test_subtract_floor);
+  RUN(test_subtract_uses_drink_size);
+  RUN(test_day_serial_known_and_contiguous);
+  RUN(test_day_of_week);
+  RUN(test_rollover_first_run);
+  RUN(test_rollover_same_day_noop);
+  RUN(test_rollover_advances_archives_and_resets);
+  RUN(test_rollover_backwards_does_not_archive);
+  RUN(test_history_push_caps_and_orders);
+  RUN(test_total_for_day);
+  RUN(test_streak_counts_today_and_back);
+  RUN(test_streak_today_in_progress);
+  RUN(test_streak_breaks_on_gap_or_miss);
+  RUN(test_clamp_history);
+  RUN(test_dayrecord_fits_persist_limit);
 
   printf("\n%d checks, %d failed\n", g_checks, g_failed);
   return g_failed == 0 ? 0 : 1;

@@ -10,6 +10,14 @@ app does not implement that path).
 This file is the single source of truth for the contract — change it here first,
 then update both sides.
 
+> **The watch is standalone-first.** It owns its drink size, daily goal, the
+> midnight reset, a rolling 30-day history, and the streak entirely on-device,
+> and is fully usable with no phone. Everything below is an *optional mirror*:
+> when the companion Android app is present these messages keep the two in sync,
+> but none of it is required for the watch to work. Daily reset, history, and
+> streak are watch-only — they never touch the wire — so the message format is
+> unchanged.
+
 ## UUID
 
 ```
@@ -84,8 +92,9 @@ logged at.
   reached the phone yet (this was the "ring reverts" bug). Once the queue drains,
   the next echo re-bases the total.
 - **DOWN** cancels the most recent *unsynced* op locally if one exists; otherwise
-  it sends `RemoveLast` (online only) — with the watch's `LogTs` — to delete the
-  phone's most recent entry on that day.
+  it subtracts one drink from today's total locally (so it works standalone) and,
+  when a phone is connected, also sends `RemoveLast` — with the watch's `LogTs` —
+  to delete the phone's most recent entry on that day, so the two stay in agreement.
 
 On the phone, `onMessageReceived`:
 1. Reads `WatchSeq`. If `seq <= lastWatchSeq` (a resent op after a lost ACK), it

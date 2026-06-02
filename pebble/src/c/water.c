@@ -36,6 +36,9 @@
 #define PK_QUEUE_SCHEMA   6  // layout version of the PK_QUEUE blob (see QUEUE_SCHEMA)
 #define PK_DRINK          7  // configured per-tap drink size (oz)
 #define PK_GOAL_DIRTY     8  // 1 while a watch-side goal change awaits phone confirm
+#define PK_TODAY_DAY      9  // serial day the persisted local_total belongs to
+#define PK_HISTORY        10 // blob: s_state.history_len DayRecord records
+#define PK_HISTORY_LEN    11
 
 // Bump whenever the on-disk PendingAdd layout changes (size or field order). An
 // install persisted under an older schema has its queue dropped on load rather
@@ -56,6 +59,12 @@ static Window *s_options_window;
 static MenuLayer *s_menu_layer;
 static char s_drink_sub[16];
 static char s_goal_sub[16];
+static char s_hist_sub[20];
+
+// History view (pushed from the options menu): 7-day chart + streak.
+static Window *s_history_window;
+static Layer *s_history_layer;
+static char s_hist_streak_buf[24];
 
 static WaterState s_state;
 
@@ -65,6 +74,7 @@ static char s_sub_buf[16];
 
 static void try_flush(void);
 static void send_request_sync(void);
+static void redraw(void);
 
 // ---------------------------------------------------------------------------
 // Persistence
@@ -75,6 +85,13 @@ static void save_queue(void) {
   persist_write_int(PK_QUEUE_LEN, s_state.queue_len);
   if (s_state.queue_len > 0) {
     persist_write_data(PK_QUEUE, s_state.queue, s_state.queue_len * sizeof(PendingAdd));
+  }
+}
+
+static void save_history(void) {
+  persist_write_int(PK_HISTORY_LEN, s_state.history_len);
+  if (s_state.history_len > 0) {
+    persist_write_data(PK_HISTORY, s_state.history, s_state.history_len * sizeof(DayRecord));
   }
 }
 
@@ -103,6 +120,32 @@ static void load_state(void) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "queue schema %d != %d — dropping persisted queue",
             schema, QUEUE_SCHEMA);
     s_state.queue_len = 0;
+  }
+
+  s_state.today_day = persist_exists(PK_TODAY_DAY) ? persist_read_int(PK_TODAY_DAY) : 0;
+  s_state.history_len = persist_exists(PK_HISTORY_LEN) ? persist_read_int(PK_HISTORY_LEN) : 0;
+  water_clamp_history(&s_state);
+  if (s_state.history_len > 0) {
+    persist_read_data(PK_HISTORY, s_state.history, s_state.history_len * sizeof(DayRecord));
+  }
+}
+
+// Roll over to the current local day. On a new day this archives yesterday and
+// resets today to 0; on first run it just records today. Persists only when
+// something actually changed so the 10s timer isn't hammering flash.
+static void maybe_rollover(void) {
+  time_t now = time(NULL);
+  struct tm *lt = localtime(&now);
+  int32_t today = water_day_serial(lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday);
+
+  int32_t prev = s_state.today_day;
+  if (water_rollover(&s_state, today)) {
+    persist_write_int(PK_TODAY_DAY, (int)s_state.today_day);
+    persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
+    save_history();
+    redraw();
+  } else if (prev != s_state.today_day) {
+    persist_write_int(PK_TODAY_DAY, (int)s_state.today_day);  // first run / clock back
   }
 }
 
@@ -262,13 +305,88 @@ static void inbox_dropped(AppMessageResult reason, void *context) {
 }
 
 // ---------------------------------------------------------------------------
+// History view (7-day chart + streak), pushed from the options menu
+// ---------------------------------------------------------------------------
+
+static void history_update_proc(Layer *layer, GContext *ctx) {
+  GRect b = layer_get_bounds(layer);
+  int goal = s_state.goal_oz > 0 ? s_state.goal_oz : DEFAULT_GOAL_OZ;
+
+  int streak = water_streak(&s_state);
+  if (streak > 0) {
+    snprintf(s_hist_streak_buf, sizeof(s_hist_streak_buf), "%d day streak", streak);
+  } else {
+    snprintf(s_hist_streak_buf, sizeof(s_hist_streak_buf), "No streak yet");
+  }
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, s_hist_streak_buf, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+                     GRect(0, 2, b.size.w, 24), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+
+  const int n = 7;
+  const int margin = 10;
+  const int label_h = 16;
+  int chart_top = 30;
+  int chart_bottom = b.size.h - label_h - 4;
+  int chart_h = chart_bottom - chart_top;
+  if (chart_h < 10) chart_h = 10;
+
+  const int gap = 4;
+  int avail = b.size.w - 2 * margin;
+  int bar_w = (avail - gap * (n - 1)) / n;
+  if (bar_w < 4) bar_w = 4;
+  int total_bars_w = bar_w * n + gap * (n - 1);
+  int x0 = (b.size.w - total_bars_w) / 2;
+
+  static const char letters[7] = { 'S', 'M', 'T', 'W', 'T', 'F', 'S' };
+
+  for (int i = 0; i < n; i++) {
+    int32_t day = s_state.today_day - (n - 1 - i);  // oldest at left, today at right
+    int tot = water_total_for_day(&s_state, day);
+    int capped = tot > goal ? goal : (tot < 0 ? 0 : tot);
+    int bar_h = goal > 0 ? chart_h * capped / goal : 0;
+    int x = x0 + i * (bar_w + gap);
+
+    // Track outline so empty days are still visible on a white background.
+    graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite));
+    graphics_fill_rect(ctx, GRect(x, chart_top, bar_w, chart_h), 0, GCornerNone);
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_draw_rect(ctx, GRect(x, chart_top, bar_w, chart_h));
+
+    bool met = tot >= goal;
+    GColor fill = met ? PBL_IF_COLOR_ELSE(GColorIslamicGreen, GColorBlack)
+                      : PBL_IF_COLOR_ELSE(GColorVividCerulean, GColorBlack);
+    graphics_context_set_fill_color(ctx, fill);
+    graphics_fill_rect(ctx, GRect(x, chart_top + (chart_h - bar_h), bar_w, bar_h), 0, GCornerNone);
+
+    char lbl[2] = { letters[water_day_of_week(day)], '\0' };
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(ctx, lbl, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                       GRect(x - 4, chart_bottom + 1, bar_w + 8, label_h),
+                       GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+  }
+}
+
+static void history_window_load(Window *window) {
+  Layer *root = window_get_root_layer(window);
+  s_history_layer = layer_create(layer_get_bounds(root));
+  layer_set_update_proc(s_history_layer, history_update_proc);
+  layer_add_child(root, s_history_layer);
+}
+
+static void history_window_unload(Window *window) {
+  layer_destroy(s_history_layer);
+  s_history_layer = NULL;
+}
+
+// ---------------------------------------------------------------------------
 // Options menu (pushed on SELECT)
 // ---------------------------------------------------------------------------
 
-#define MENU_ROW_DRINK 0
-#define MENU_ROW_GOAL  1
-#define MENU_ROW_SYNC  2
-#define MENU_ROWS      3
+#define MENU_ROW_DRINK   0
+#define MENU_ROW_GOAL    1
+#define MENU_ROW_HISTORY 2
+#define MENU_ROW_SYNC    3
+#define MENU_ROWS        4
 
 static uint16_t menu_num_rows(MenuLayer *m, uint16_t section, void *ctx) {
   return MENU_ROWS;
@@ -284,6 +402,16 @@ static void menu_draw_row(GContext *ctx, const Layer *cell, MenuIndex *idx, void
       snprintf(s_goal_sub, sizeof(s_goal_sub), "%d oz", s_state.goal_oz);
       menu_cell_basic_draw(ctx, cell, "Daily goal", s_goal_sub, NULL);
       break;
+    case MENU_ROW_HISTORY: {
+      int streak = water_streak(&s_state);
+      if (streak > 0) {
+        snprintf(s_hist_sub, sizeof(s_hist_sub), "%d day streak", streak);
+      } else {
+        snprintf(s_hist_sub, sizeof(s_hist_sub), "7-day chart");
+      }
+      menu_cell_basic_draw(ctx, cell, "History", s_hist_sub, NULL);
+      break;
+    }
     case MENU_ROW_SYNC:
       menu_cell_basic_draw(ctx, cell, "Sync now", NULL, NULL);
       break;
@@ -304,6 +432,9 @@ static void menu_select(MenuLayer *m, MenuIndex *idx, void *data) {
       menu_layer_reload_data(m);
       redraw();      // goal drives the ring + sub-label on the main screen
       send_goal();   // propagate to the phone (echo clears goal_dirty)
+      break;
+    case MENU_ROW_HISTORY:
+      window_stack_push(s_history_window, true);
       break;
     case MENU_ROW_SYNC:
       send_request_sync();
@@ -360,8 +491,13 @@ static void down_click_handler(ClickRecognizerRef recognizer, void *context) {
     persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
     save_queue();
     redraw();
-  } else {
-    // Nothing pending: ask the phone to delete its most recent entry (online).
+    return;
+  }
+  // Nothing pending: subtract locally (works standalone) and, if a phone is
+  // connected, mirror the removal so the two stay in agreement.
+  if (water_subtract(&s_state) > 0) {
+    persist_write_int(PK_LOCAL_TOTAL, s_state.local_total);
+    redraw();
     send_remove_last();
   }
 }
@@ -377,6 +513,7 @@ static void click_config_provider(void *context) {
 // ---------------------------------------------------------------------------
 
 static void retry_cb(void *data) {
+  maybe_rollover();  // catch a midnight crossing while the app is left open
   try_flush();
   if (s_state.goal_dirty) send_goal();  // re-push an unconfirmed goal change
   s_retry_timer = app_timer_register(RETRY_MS, retry_cb, NULL);
@@ -451,6 +588,7 @@ static void window_unload(Window *window) {
 
 static void init(void) {
   load_state();
+  maybe_rollover();  // reset/archive if the day changed since we last ran
 
   s_icon_plus = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_PLUS);
   s_icon_more = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_MORE);
@@ -466,6 +604,13 @@ static void init(void) {
   window_set_window_handlers(s_options_window, (WindowHandlers){
     .load = options_window_load,
     .unload = options_window_unload,
+  });
+
+  s_history_window = window_create();
+  window_set_background_color(s_history_window, GColorWhite);
+  window_set_window_handlers(s_history_window, (WindowHandlers){
+    .load = history_window_load,
+    .unload = history_window_unload,
   });
 
   s_window = window_create();
@@ -489,6 +634,7 @@ static void deinit(void) {
     app_timer_cancel(s_retry_timer);
     s_retry_timer = NULL;
   }
+  window_destroy(s_history_window);
   window_destroy(s_options_window);
   window_destroy(s_window);
   gbitmap_destroy(s_icon_plus);
