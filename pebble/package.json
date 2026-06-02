@@ -48,8 +48,8 @@
         },
         {
           "type": "bitmap",
-          "name": "IMG_AB_GEAR",
-          "file": "images/ab_gear.png"
+          "name": "IMG_AB_MORE",
+          "file": "images/ab_more.png"
         },
         {
           "type": "bitmap",

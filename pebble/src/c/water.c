@@ -13,13 +13,12 @@
 //
 // UI follows the native three-button convention from the stock Pebble apps:
 //   - ActionBarLayer on the right edge maps icons to the buttons —
-//     UP = add a drink (+), SELECT = options (gear), DOWN = undo (−).
-//   - StatusBarLayer (clock) sits to the LEFT of the action bar so it never
-//     overlaps the button column.
-//   - A small sync dot in the top-left shows while ops are pending.
-//   - The centre shows the big total over a "/ <goal> oz" sub-label inside the
+//     UP = add a drink (+), SELECT = options (...), DOWN = undo (−).
+//   - The ring and readout center over the full height to the left of the
+//     action bar; the big total sits over a "/ <goal> oz" sub-label inside the
 //     progress ring, which turns green when the goal is reached.
-// SELECT opens an options menu (drink size, daily goal, force sync).
+//   - A small sync dot in the top-left shows while ops are pending.
+// SELECT opens an options menu (drink size, daily goal, sync now).
 //
 // All of that queue/total/ring logic lives in water_core.{c,h} as pure,
 // host-testable functions over a WaterState. This file owns the side effects:
@@ -48,9 +47,8 @@ static Layer *s_ring_layer;
 static Layer *s_sync_layer;        // small dot shown while ops are pending
 static TextLayer *s_amount_layer;  // big total (number only)
 static TextLayer *s_sub_layer;     // "/ <goal> oz" under the total
-static StatusBarLayer *s_status_bar;
 static ActionBarLayer *s_action_bar;
-static GBitmap *s_icon_plus, *s_icon_gear, *s_icon_minus;
+static GBitmap *s_icon_plus, *s_icon_more, *s_icon_minus;
 
 // Options menu (pushed on SELECT).
 static Window *s_options_window;
@@ -261,14 +259,6 @@ static uint16_t menu_num_rows(MenuLayer *m, uint16_t section, void *ctx) {
   return MENU_ROWS;
 }
 
-static int16_t menu_header_height(MenuLayer *m, uint16_t section, void *ctx) {
-  return MENU_CELL_BASIC_HEADER_HEIGHT;
-}
-
-static void menu_draw_header(GContext *ctx, const Layer *cell, uint16_t section, void *data) {
-  menu_cell_basic_header_draw(ctx, cell, "Options");
-}
-
 static void menu_draw_row(GContext *ctx, const Layer *cell, MenuIndex *idx, void *data) {
   switch (idx->row) {
     case MENU_ROW_DRINK:
@@ -280,7 +270,7 @@ static void menu_draw_row(GContext *ctx, const Layer *cell, MenuIndex *idx, void
       menu_cell_basic_draw(ctx, cell, "Daily goal", s_goal_sub, NULL);
       break;
     case MENU_ROW_SYNC:
-      menu_cell_basic_draw(ctx, cell, "Force sync", "Send now", NULL);
+      menu_cell_basic_draw(ctx, cell, "Sync now", NULL, NULL);
       break;
   }
 }
@@ -313,8 +303,6 @@ static void options_window_load(Window *window) {
   s_menu_layer = menu_layer_create(bounds);
   menu_layer_set_callbacks(s_menu_layer, NULL, (MenuLayerCallbacks){
     .get_num_rows = menu_num_rows,
-    .get_header_height = menu_header_height,
-    .draw_header = menu_draw_header,
     .draw_row = menu_draw_row,
     .select_click = menu_select,
   });
@@ -385,14 +373,13 @@ static void window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
 
-  // Content area = everything left of the action bar, below the status bar.
+  // Content area = everything left of the action bar; the ring and readout
+  // center over the full window height (no clock/status bar takes any room).
   int16_t content_w = bounds.size.w - ACTION_BAR_WIDTH;
-  int16_t top = STATUS_BAR_LAYER_HEIGHT;
-  int16_t avail_h = bounds.size.h - top;
-  int16_t cy = top + avail_h / 2;
+  int16_t cy = bounds.size.h / 2;
 
   // Ring fills the content area.
-  s_ring_layer = layer_create(GRect(0, top, content_w, avail_h));
+  s_ring_layer = layer_create(GRect(0, 0, content_w, bounds.size.h));
   layer_set_update_proc(s_ring_layer, ring_update_proc);
   layer_add_child(root, s_ring_layer);
 
@@ -412,24 +399,18 @@ static void window_load(Window *window) {
   text_layer_set_font(s_sub_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18));
   layer_add_child(root, text_layer_get_layer(s_sub_layer));
 
-  // Status bar (clock) — sized to stop at the action bar, never under the buttons.
-  s_status_bar = status_bar_layer_create();
-  status_bar_layer_set_colors(s_status_bar, GColorClear, GColorBlack);
-  status_bar_layer_set_separator_mode(s_status_bar, StatusBarLayerSeparatorModeNone);
-  layer_set_frame(status_bar_layer_get_layer(s_status_bar),
-                  GRect(0, 0, content_w, STATUS_BAR_LAYER_HEIGHT));
-  layer_add_child(root, status_bar_layer_get_layer(s_status_bar));
-
-  // Sync dot in the top-left corner (clear of the centred clock text).
+  // Sync dot in the top-left corner, shown while ops are pending.
   s_sync_layer = layer_create(GRect(2, 2, 14, 14));
   layer_set_update_proc(s_sync_layer, sync_update_proc);
   layer_add_child(root, s_sync_layer);
 
   // Action bar: UP = add, SELECT = options, DOWN = undo.
   s_action_bar = action_bar_layer_create();
-  action_bar_layer_set_background_color(s_action_bar, PBL_IF_COLOR_ELSE(GColorVividCerulean, GColorBlack));
+  // Black control column: reserves blue exclusively for the progress ring
+  // (the data), and gives the white button icons maximum contrast.
+  action_bar_layer_set_background_color(s_action_bar, GColorBlack);
   action_bar_layer_set_icon(s_action_bar, BUTTON_ID_UP, s_icon_plus);
-  action_bar_layer_set_icon(s_action_bar, BUTTON_ID_SELECT, s_icon_gear);
+  action_bar_layer_set_icon(s_action_bar, BUTTON_ID_SELECT, s_icon_more);
   action_bar_layer_set_icon(s_action_bar, BUTTON_ID_DOWN, s_icon_minus);
   action_bar_layer_set_click_config_provider(s_action_bar, click_config_provider);
   action_bar_layer_add_to_window(s_action_bar, window);
@@ -440,7 +421,6 @@ static void window_load(Window *window) {
 static void window_unload(Window *window) {
   action_bar_layer_destroy(s_action_bar);
   layer_destroy(s_sync_layer);
-  status_bar_layer_destroy(s_status_bar);
   text_layer_destroy(s_sub_layer);
   text_layer_destroy(s_amount_layer);
   layer_destroy(s_ring_layer);
@@ -454,7 +434,7 @@ static void init(void) {
   load_state();
 
   s_icon_plus = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_PLUS);
-  s_icon_gear = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_GEAR);
+  s_icon_more = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_MORE);
   s_icon_minus = gbitmap_create_with_resource(RESOURCE_ID_IMG_AB_MINUS);
 
   app_message_register_inbox_received(inbox_received);
@@ -493,7 +473,7 @@ static void deinit(void) {
   window_destroy(s_options_window);
   window_destroy(s_window);
   gbitmap_destroy(s_icon_plus);
-  gbitmap_destroy(s_icon_gear);
+  gbitmap_destroy(s_icon_more);
   gbitmap_destroy(s_icon_minus);
 }
 
