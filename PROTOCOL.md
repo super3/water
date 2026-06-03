@@ -27,6 +27,24 @@ then update both sides.
 - Watch: `pebble/package.json` → `pebble.uuid`
 - Android: `PebbleProtocol.APP_UUID` in `PebbleSync.kt`
 
+### Read-only subscriber: the watchface
+
+```
+c4b4bf1f-46b1-4bcd-a65d-81e96d4ffcc5
+```
+
+A separate Casio-style **watchface** (project `~/Code/watchface`) displays today's
+water total. It is a **read-only subscriber**: it declares the same companion
+(`com.watertracker.widget`), mirrors the same `messageKeys`, sends `RequestSync`,
+and renders `TodayOz` / `GoalOz`. It never logs (`LogOz` / `RemoveLast`), so it
+adds nothing to the wire format.
+
+The phone serves it for free: `pushStateToPebble` sends today's snapshot to **every
+UUID in `PebbleProtocol.PUSH_UUIDS`** (TapSip + the watchface). PebbleKit 2 only
+delivers to the watchapp that is currently open, so whichever is on screen receives
+it and the other send is a harmless no-op. To add another reader, append its UUID
+to `PUSH_UUIDS`.
+
 ## Authorizing the Android app (required)
 
 The Core app only relays messages to an Android package that the watchapp lists as

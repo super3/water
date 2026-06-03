@@ -33,6 +33,17 @@ private const val TAG = "PebbleSync"
 object PebbleProtocol {
     val APP_UUID: UUID = UUID.fromString("6b329be5-682a-4283-892b-d596790bdfb1")
 
+    /**
+     * The Casio-style watchface (a separate watchapp) is a read-only subscriber:
+     * it shows TodayOz/GoalOz but never logs. PebbleKit 2 only delivers to the
+     * watchapp currently open, so pushing to both UUIDs is safe — whichever is on
+     * screen accepts it and the other is a no-op (FailedDifferentAppOpen).
+     */
+    val WATCHFACE_UUID: UUID = UUID.fromString("c4b4bf1f-46b1-4bcd-a65d-81e96d4ffcc5")
+
+    /** Every watchapp we push today's totals to. */
+    val PUSH_UUIDS: List<UUID> = listOf(APP_UUID, WATCHFACE_UUID)
+
     const val KEY_TODAY_OZ: UInt = 10000u     // phone -> watch
     const val KEY_GOAL_OZ: UInt = 10001u      // phone <-> watch (either side can change the goal)
     const val KEY_LOG_OZ: UInt = 10002u       // watch -> phone
@@ -118,14 +129,19 @@ suspend fun pushStateToPebble(context: Context) {
     // Best-effort: if no Pebble app is installed / connected, sending is a no-op and
     // close() can throw "Service not registered" (the bind never happened). Never let
     // a missing watch crash the caller's coroutine.
+    // Push to every subscriber (TapSip + the read-only watchface). PebbleKit 2 only
+    // delivers to the watchapp that's currently open, so the others are harmless no-ops.
     val sender = DefaultPebbleSender(app)
     try {
-        sender.sendDataToPebble(PebbleProtocol.APP_UUID, data)
-    } catch (e: Exception) {
-        // Watch unreachable (no Pebble app installed / not connected / a different watchapp
-        // open). Expected and non-fatal — log at debug for diagnostics, but never crash the
-        // caller's coroutine.
-        Log.d(TAG, "pushStateToPebble: watch unreachable ($today/${state.goal} oz)", e)
+        for (uuid in PebbleProtocol.PUSH_UUIDS) {
+            try {
+                sender.sendDataToPebble(uuid, data)
+            } catch (e: Exception) {
+                // Watch unreachable / a different watchapp open. Expected and non-fatal —
+                // log at debug for diagnostics, but never crash the caller's coroutine.
+                Log.d(TAG, "pushStateToPebble: $uuid unreachable ($today/${state.goal} oz)", e)
+            }
+        }
     } finally {
         runCatching { sender.close() }
     }
